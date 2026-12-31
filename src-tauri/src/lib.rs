@@ -62,6 +62,9 @@ pub fn run() {
             commands::vcs::get_repo_status,
             commands::vcs::get_repo_log,
             commands::vcs::set_repo_preferred_tool,
+            commands::vcs::inspect_plain_folder,
+            commands::vcs::vcs_init_git,
+            commands::vcs::vcs_import_svn,
             commands::vcs::vcs_update_repo,
             commands::vcs::vcs_commit_repo,
             // Global search

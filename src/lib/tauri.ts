@@ -11,6 +11,7 @@ import type {
   GlobalSearchResult,
   ModuleEntryCheck,
   ModuleKey,
+  PlainFolderCheck,
   Project,
   ProjectFilter,
   ProjectModule,
@@ -148,6 +149,42 @@ export const api = {
     invoke<VcsCommit[]>('get_repo_log', { repoId, limit: limit ?? 30 }),
   setRepoPreferredTool: (repoId: string, toolId: string | null) =>
     invoke<void>('set_repo_preferred_tool', { repoId, toolId }),
+  inspectPlainFolder: (repoId: string) =>
+    invoke<PlainFolderCheck>('inspect_plain_folder', { repoId }),
+  vcsInitGit: (
+    repoId: string,
+    initialCommit: boolean,
+    commitMessage?: string,
+    createGitignore = false,
+    gitignoreContent?: string,
+  ) =>
+    invoke<string>('vcs_init_git', {
+      repoId,
+      initialCommit,
+      commitMessage: commitMessage ?? null,
+      createGitignore,
+      gitignoreContent: gitignoreContent ?? null,
+    }),
+  vcsImportSvn: (payload: {
+    repoId: string
+    url: string
+    mode: 'import_and_checkout' | 'checkout_only'
+    message?: string
+    ignores?: string
+    writeSvnIgnore?: boolean
+    username?: string
+    password?: string
+  }) =>
+    invoke<string>('vcs_import_svn', {
+      repoId: payload.repoId,
+      url: payload.url,
+      mode: payload.mode,
+      message: payload.message ?? null,
+      ignores: payload.ignores ?? null,
+      writeSvnIgnore: payload.writeSvnIgnore ?? false,
+      username: payload.username ?? null,
+      password: payload.password ?? null,
+    }),
   vcsUpdateRepo: (repoId: string) =>
     invoke<string>('vcs_update_repo', { repoId }),
   vcsCommitRepo: (repoId: string, message: string) =>

@@ -78,8 +78,16 @@ export interface CodeRepo {
   project_id: string
   name: string
   rel_path: string
-  vcs_type: 'git' | 'svn'
+  vcs_type: 'git' | 'svn' | 'none'
   preferred_tool_id: string | null
+}
+
+export interface PlainFolderCheck {
+  has_gitignore: boolean
+  heavy_dirs: string[]
+  gitignore_entries: string[]
+  has_git_cli: boolean
+  has_svn_cli: boolean
 }
 
 export interface VcsFileChange {

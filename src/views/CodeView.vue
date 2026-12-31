@@ -4,15 +4,18 @@ import {
   ChevronDown,
   ChevronRight,
   ExternalLink,
+  FolderGit2,
   FolderOpen,
   GitBranch,
   GitCommitHorizontal,
   History,
   RefreshCw,
   ScanSearch,
+  UploadCloud,
   X,
 } from 'lucide-vue-next'
 import { computed, onMounted, reactive, ref, watch } from 'vue'
+import InitVcsModal from '@/components/code/InitVcsModal.vue'
 import { Select } from '@/components/ui/select'
 import { api } from '@/lib/tauri'
 import { useAppStore } from '@/stores/app'
@@ -34,6 +37,21 @@ const commitModal = ref<{
   submitting: boolean
   error: string
 } | null>(null)
+
+const initModal = ref<{
+  repo: CodeRepo
+  tab: 'git' | 'svn'
+} | null>(null)
+
+function openInitModal(repo: CodeRepo, tab: 'git' | 'svn' = 'git') {
+  initModal.value = { repo, tab }
+}
+
+async function onInitDone(message: string) {
+  initModal.value = null
+  store.showToast(message, 'success')
+  await scanAndLoad()
+}
 
 async function handleVcsUpdate(repo: CodeRepo) {
   updatingMap[repo.id] = true
@@ -144,7 +162,9 @@ async function refreshRepo(repo: CodeRepo) {
 }
 
 async function refreshAllStatuses() {
-  await Promise.all(repos.value.map((r) => refreshRepo(r)))
+  await Promise.all(
+    repos.value.filter((r) => r.vcs_type !== 'none').map((r) => refreshRepo(r)),
+  )
 }
 
 async function launchToolForRepo(toolId: string, repo: CodeRepo) {
@@ -199,7 +219,7 @@ onMounted(() => {
       <div class="flex items-center gap-2">
         <GitBranch class="h-4 w-4 text-slate-500" />
         <h2 class="text-sm font-semibold text-slate-800 dark:text-slate-100">
-          代码仓库（{{ repos.length }}）
+          代码目录与仓库（{{ repos.length }}）
         </h2>
       </div>
       <div class="flex flex-wrap items-center gap-2">
@@ -238,10 +258,10 @@ onMounted(() => {
     >
       <GitBranch class="mb-2 h-8 w-8 text-slate-300 dark:text-slate-700" />
       <p class="text-sm font-medium text-slate-700 dark:text-slate-200">
-        暂未检测到 Git / SVN 仓库
+        暂未检测到代码目录或仓库
       </p>
       <p class="mt-1 max-w-md text-xs text-slate-400">
-        将仓库文件夹放到本项目的代码目录下（支持 1~2 层子目录），然后点击「重新扫描仓库」。
+        将代码文件夹或 Git / SVN 仓库放到本项目的 `01_code` 目录下，然后点击「重新扫描仓库」。
       </p>
     </div>
 
@@ -272,19 +292,27 @@ onMounted(() => {
                 'rounded-full px-2 py-0.5 text-[10px] font-semibold uppercase',
                 repo.vcs_type === 'git'
                   ? 'bg-orange-50 text-orange-700 dark:bg-orange-950/60 dark:text-orange-300'
-                  : 'bg-sky-50 text-sky-700 dark:bg-sky-950/60 dark:text-sky-300',
+                  : repo.vcs_type === 'svn'
+                    ? 'bg-sky-50 text-sky-700 dark:bg-sky-950/60 dark:text-sky-300'
+                    : 'bg-slate-100 text-slate-600 dark:bg-slate-800 dark:text-slate-300',
               ]"
             >
-              {{ repo.vcs_type }}
+              {{ repo.vcs_type === 'none' ? '普通目录' : repo.vcs_type }}
             </span>
             <span
-              v-if="statusMap[repo.id]"
+              v-if="repo.vcs_type === 'none'"
+              class="rounded-full bg-slate-100 px-2 py-0.5 text-[11px] text-slate-500 dark:bg-slate-800 dark:text-slate-400"
+            >
+              未托管
+            </span>
+            <span
+              v-if="repo.vcs_type !== 'none' && statusMap[repo.id]"
               class="truncate rounded bg-slate-100 px-1.5 py-0.5 text-[11px] text-slate-600 dark:bg-slate-800 dark:text-slate-300"
             >
               {{ statusMap[repo.id]!.branch_or_url }}
             </span>
             <span
-              v-if="statusMap[repo.id]"
+              v-if="repo.vcs_type !== 'none' && statusMap[repo.id]"
               :class="[
                 'rounded-full px-2 py-0.5 text-[11px] font-medium',
                 statusMap[repo.id]!.clean
@@ -301,36 +329,56 @@ onMounted(() => {
           </button>
 
           <div class="flex flex-wrap items-center gap-1.5">
-            <button
-              type="button"
-              :disabled="updatingMap[repo.id]"
-              class="inline-flex items-center gap-1 rounded-md border border-slate-200 bg-white px-2 py-1 text-xs text-slate-700 hover:bg-slate-50 disabled:opacity-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200"
-              :title="repo.vcs_type === 'git' ? '执行 git pull' : '执行 svn update'"
-              @click="handleVcsUpdate(repo)"
-            >
-              <ArrowDownToLine class="h-3.5 w-3.5" />
-              {{
-                updatingMap[repo.id]
-                  ? '更新中...'
-                  : repo.vcs_type === 'git'
-                    ? '拉取'
-                    : '更新'
-              }}
-            </button>
-            <button
-              type="button"
-              :disabled="statusMap[repo.id]?.clean"
-              class="inline-flex items-center gap-1 rounded-md border border-emerald-200 bg-emerald-50 px-2 py-1 text-xs font-medium text-emerald-700 hover:bg-emerald-100 disabled:opacity-45 dark:border-emerald-800/70 dark:bg-emerald-950/60 dark:text-emerald-300"
-              :title="
-                repo.vcs_type === 'git'
-                  ? '暂存并提交全部改动 (git add -A && git commit)'
-                  : '提交已受控改动 (svn commit)'
-              "
-              @click="openCommitModal(repo)"
-            >
-              <GitCommitHorizontal class="h-3.5 w-3.5" />
-              提交
-            </button>
+            <template v-if="repo.vcs_type === 'none'">
+              <button
+                type="button"
+                class="inline-flex items-center gap-1 rounded-md border border-orange-200 bg-orange-50 px-2 py-1 text-xs font-medium text-orange-700 hover:bg-orange-100 dark:border-orange-800/70 dark:bg-orange-950/50 dark:text-orange-300"
+                @click="openInitModal(repo, 'git')"
+              >
+                <GitBranch class="h-3.5 w-3.5" />
+                初始化 Git
+              </button>
+              <button
+                type="button"
+                class="inline-flex items-center gap-1 rounded-md border border-sky-200 bg-sky-50 px-2 py-1 text-xs font-medium text-sky-700 hover:bg-sky-100 dark:border-sky-800/70 dark:bg-sky-950/50 dark:text-sky-300"
+                @click="openInitModal(repo, 'svn')"
+              >
+                <UploadCloud class="h-3.5 w-3.5" />
+                上传 SVN
+              </button>
+            </template>
+            <template v-else>
+              <button
+                type="button"
+                :disabled="updatingMap[repo.id]"
+                class="inline-flex items-center gap-1 rounded-md border border-slate-200 bg-white px-2 py-1 text-xs text-slate-700 hover:bg-slate-50 disabled:opacity-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200"
+                :title="repo.vcs_type === 'git' ? '执行 git pull' : '执行 svn update'"
+                @click="handleVcsUpdate(repo)"
+              >
+                <ArrowDownToLine class="h-3.5 w-3.5" />
+                {{
+                  updatingMap[repo.id]
+                    ? '更新中...'
+                    : repo.vcs_type === 'git'
+                      ? '拉取'
+                      : '更新'
+                }}
+              </button>
+              <button
+                type="button"
+                :disabled="statusMap[repo.id]?.clean"
+                class="inline-flex items-center gap-1 rounded-md border border-emerald-200 bg-emerald-50 px-2 py-1 text-xs font-medium text-emerald-700 hover:bg-emerald-100 disabled:opacity-45 dark:border-emerald-800/70 dark:bg-emerald-950/60 dark:text-emerald-300"
+                :title="
+                  repo.vcs_type === 'git'
+                    ? '暂存并提交全部改动 (git add -A && git commit)'
+                    : '提交已受控改动 (svn commit)'
+                "
+                @click="openCommitModal(repo)"
+              >
+                <GitCommitHorizontal class="h-3.5 w-3.5" />
+                提交
+              </button>
+            </template>
 
             <div class="mx-0.5 h-4 w-px bg-slate-200 dark:bg-slate-700" />
 
@@ -384,7 +432,35 @@ onMounted(() => {
           v-if="expandedIds[repo.id]"
           class="border-t border-slate-100 bg-slate-50/50 p-4 dark:border-slate-800 dark:bg-slate-950/40"
         >
-          <p v-if="errorMap[repo.id]" class="text-xs text-rose-600">
+          <div
+            v-if="repo.vcs_type === 'none'"
+            class="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-dashed border-slate-200 bg-white/80 px-4 py-3 text-xs dark:border-slate-800 dark:bg-slate-900/60"
+          >
+            <div class="flex min-w-0 items-center gap-2 text-slate-500 dark:text-slate-400">
+              <FolderGit2 class="h-4 w-4 shrink-0 text-slate-400" />
+              <span class="truncate">
+                该目录尚未启用 Git 或 SVN（已支持直接用上方配置的编辑器打开）
+              </span>
+            </div>
+            <div class="flex shrink-0 items-center gap-2">
+              <button
+                type="button"
+                class="rounded-md bg-orange-600 px-2.5 py-1 text-xs font-medium text-white hover:bg-orange-700"
+                @click="openInitModal(repo, 'git')"
+              >
+                初始化 Git
+              </button>
+              <button
+                type="button"
+                class="rounded-md bg-sky-600 px-2.5 py-1 text-xs font-medium text-white hover:bg-sky-700"
+                @click="openInitModal(repo, 'svn')"
+              >
+                上传 / 关联 SVN
+              </button>
+            </div>
+          </div>
+
+          <p v-else-if="errorMap[repo.id]" class="text-xs text-rose-600">
             {{ errorMap[repo.id] }}
           </p>
 
@@ -562,5 +638,14 @@ onMounted(() => {
         </div>
       </form>
     </div>
+
+    <InitVcsModal
+      :open="!!initModal"
+      :repo="initModal?.repo ?? null"
+      :initial-tab="initModal?.tab"
+      :abs-path="initModal ? repoAbsPath(initModal.repo) : ''"
+      @close="initModal = null"
+      @done="onInitDone"
+    />
   </div>
 </template>

@@ -33,6 +33,15 @@ pub struct VcsCommit {
     pub message: String,
 }
 
+#[derive(Debug, Clone, Serialize)]
+pub struct PlainFolderCheck {
+    pub has_gitignore: bool,
+    pub heavy_dirs: Vec<String>,
+    pub gitignore_entries: Vec<String>,
+    pub has_git_cli: bool,
+    pub has_svn_cli: bool,
+}
+
 fn get_workspace_root(db: &DbState) -> AppResult<PathBuf> {
     db.workspace_root
         .lock()
@@ -70,7 +79,122 @@ fn resolve_repo_abs(db: &DbState, repo_id: &str) -> AppResult<(CodeRepo, PathBuf
     Ok((repo, abs))
 }
 
-fn discover_repos(base: &Path, current: &Path, depth: usize, out: &mut Vec<(String, String, String)>) {
+const SKIP_SCAN_DIRS: &[&str] = &[
+    "node_modules",
+    "target",
+    "dist",
+    "build",
+    "__pycache__",
+];
+
+const HEAVY_DIRS_CHECK: &[&str] = &[
+    "node_modules",
+    "target",
+    "dist",
+    "dist-ssr",
+    "build",
+    "out",
+    "bin",
+    "obj",
+    "coverage",
+    "logs",
+    ".idea",
+    ".vscode",
+    ".apifox",
+    ".cache",
+    ".codex-tmp",
+    ".turbo",
+    ".nuxt",
+    ".next",
+    ".venv",
+    "venv",
+    "__pycache__",
+];
+
+const DEFAULT_IGNORE_PATTERNS: &[&str] = &[
+    "node_modules",
+    "target",
+    "dist",
+    "dist-ssr",
+    "build",
+    ".idea",
+    ".vscode",
+    ".DS_Store",
+    "Thumbs.db",
+    "desktop.ini",
+    "*.log",
+];
+
+fn parse_gitignore_entries(dir: &Path) -> Vec<String> {
+    let Ok(content) = std::fs::read_to_string(dir.join(".gitignore")) else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for line in content.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() || trimmed.starts_with('#') || trimmed.starts_with('!') {
+            continue;
+        }
+        // Keep simple top-level names/globs compatible with SVN global-ignores & svn:ignore
+        let cleaned = trimmed.trim_matches('/').trim();
+        if cleaned.is_empty() || cleaned.contains('/') || cleaned.contains('\\') {
+            continue;
+        }
+        if !out.iter().any(|e: &String| e == cleaned) {
+            out.push(cleaned.to_string());
+        }
+    }
+    out
+}
+
+fn split_ignore_list(raw: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    for part in raw.split(|c: char| c.is_whitespace() || c == ',' || c == '，' || c == ';') {
+        let cleaned = part.trim().trim_matches('/').trim();
+        if cleaned.is_empty() {
+            continue;
+        }
+        if !out.iter().any(|e: &String| e == cleaned) {
+            out.push(cleaned.to_string());
+        }
+    }
+    out
+}
+
+fn normalize_svn_ignores(raw: &str) -> String {
+    split_ignore_list(raw).join(" ")
+}
+
+fn has_nested_vcs_repo(dir: &Path, depth: usize) -> bool {
+    if depth > 2 || !dir.is_dir() {
+        return false;
+    }
+    if dir.join(".git").exists() || dir.join(".svn").exists() {
+        return true;
+    }
+    if let Ok(entries) = std::fs::read_dir(dir) {
+        for entry in entries.filter_map(|e| e.ok()) {
+            let path = entry.path();
+            if path.is_dir() {
+                let dname = entry.file_name().to_string_lossy().to_string();
+                if dname.starts_with('.') || SKIP_SCAN_DIRS.contains(&dname.as_str()) {
+                    continue;
+                }
+                if has_nested_vcs_repo(&path, depth + 1) {
+                    return true;
+                }
+            }
+        }
+    }
+    false
+}
+
+fn discover_repos(
+    base: &Path,
+    current: &Path,
+    depth: usize,
+    out: &mut Vec<(String, String, String)>,
+) {
     if depth > 2 || !current.is_dir() {
         return;
     }
@@ -94,15 +218,42 @@ fn discover_repos(base: &Path, current: &Path, depth: usize, out: &mut Vec<(Stri
     }
 
     if let Ok(entries) = std::fs::read_dir(current) {
-        for entry in entries.filter_map(|e| e.ok()) {
-            let path = entry.path();
-            if path.is_dir() {
-                let dname = entry.file_name().to_string_lossy().to_string();
-                if dname.starts_with('.') || dname == "node_modules" || dname == "target" {
-                    continue;
-                }
-                discover_repos(base, &path, depth + 1, out);
+        let mut subdirs: Vec<PathBuf> = entries
+            .filter_map(|e| e.ok())
+            .map(|e| e.path())
+            .filter(|p| p.is_dir())
+            .collect();
+        subdirs.sort_by(|a, b| {
+            a.file_name()
+                .unwrap_or_default()
+                .to_string_lossy()
+                .to_lowercase()
+                .cmp(
+                    &b.file_name()
+                        .unwrap_or_default()
+                        .to_string_lossy()
+                        .to_lowercase(),
+                )
+        });
+
+        for path in subdirs {
+            let dname = path
+                .file_name()
+                .map(|s| s.to_string_lossy().to_string())
+                .unwrap_or_default();
+            if dname.starts_with('.') || SKIP_SCAN_DIRS.contains(&dname.as_str()) {
+                continue;
             }
+            if depth == 0 && !has_nested_vcs_repo(&path, 0) {
+                let rel = path
+                    .strip_prefix(base)
+                    .unwrap_or(&path)
+                    .to_string_lossy()
+                    .replace('\\', "/");
+                out.push((dname, rel, "none".to_string()));
+                continue;
+            }
+            discover_repos(base, &path, depth + 1, out);
         }
     }
 }
@@ -297,6 +448,15 @@ pub fn get_repo_status(repo_id: String, db: State<'_, DbState>) -> AppResult<Rep
         return Err(AppError::InvalidArgument("仓库目录已不存在".into()));
     }
 
+    if repo.vcs_type == "none" {
+        return Ok(RepoStatus {
+            vcs_type: "none".into(),
+            branch_or_url: String::new(),
+            changes: Vec::new(),
+            clean: true,
+        });
+    }
+
     if repo.vcs_type == "git" {
         let output = hidden_command("git")
             .env("GIT_TERMINAL_PROMPT", "0")
@@ -364,6 +524,10 @@ pub fn get_repo_log(
     let (repo, abs_path) = resolve_repo_abs(&db, &repo_id)?;
     let lim = limit.unwrap_or(30).clamp(1, 100);
 
+    if repo.vcs_type == "none" {
+        return Ok(Vec::new());
+    }
+
     if repo.vcs_type == "git" {
         let output = hidden_command("git")
             .env("GIT_TERMINAL_PROMPT", "0")
@@ -425,6 +589,314 @@ fn format_command_output(stdout: &[u8], stderr: &[u8], fallback: &str) -> String
         err
     } else {
         fallback.to_string()
+    }
+}
+
+fn check_cli_available(bin: &str) -> bool {
+    hidden_command(bin)
+        .arg("--version")
+        .output()
+        .map(|o| o.status.success())
+        .unwrap_or(false)
+}
+
+fn validate_svn_url(url: &str) -> AppResult<String> {
+    let trimmed = url.trim().trim_end_matches('/');
+    let lower = trimmed.to_lowercase();
+    let valid_scheme = ["http://", "https://", "svn://", "svn+ssh://", "file://"]
+        .iter()
+        .any(|s| lower.starts_with(s));
+    if trimmed.is_empty() || !valid_scheme {
+        return Err(AppError::InvalidArgument(
+            "请输入有效的 SVN 仓库地址（支持 http://、https://、svn://、svn+ssh://、file://）"
+                .into(),
+        ));
+    }
+    Ok(trimmed.to_string())
+}
+
+fn append_svn_auth_args(
+    cmd: &mut std::process::Command,
+    username: &Option<String>,
+    password: &Option<String>,
+) {
+    if let Some(u) = username.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        cmd.args(["--username", u]);
+    }
+    if let Some(p) = password.as_deref().filter(|s| !s.is_empty()) {
+        cmd.args(["--password", p]);
+    }
+}
+
+#[tauri::command]
+pub fn inspect_plain_folder(
+    repo_id: String,
+    db: State<'_, DbState>,
+) -> AppResult<PlainFolderCheck> {
+    let (_repo, abs_path) = resolve_repo_abs(&db, &repo_id)?;
+    if !abs_path.is_dir() {
+        return Err(AppError::InvalidArgument("目录已不存在".into()));
+    }
+    let has_gitignore = abs_path.join(".gitignore").exists();
+    let gitignore_entries = parse_gitignore_entries(&abs_path);
+    let mut heavy_dirs: Vec<String> = HEAVY_DIRS_CHECK
+        .iter()
+        .filter(|name| abs_path.join(name).exists())
+        .map(|s| s.to_string())
+        .collect();
+    // Also detect common stray temp/log files at the root level
+    for name in [".env.local", "npm-debug.log", "Thumbs.db", "desktop.ini", ".DS_Store"] {
+        if abs_path.join(name).exists() && !heavy_dirs.iter().any(|d| d == name) {
+            heavy_dirs.push(name.to_string());
+        }
+    }
+    let has_git_cli = check_cli_available("git");
+    let has_svn_cli = check_cli_available("svn");
+
+    Ok(PlainFolderCheck {
+        has_gitignore,
+        heavy_dirs,
+        gitignore_entries,
+        has_git_cli,
+        has_svn_cli,
+    })
+}
+
+#[tauri::command]
+pub fn vcs_init_git(
+    repo_id: String,
+    initial_commit: Option<bool>,
+    commit_message: Option<String>,
+    create_gitignore: Option<bool>,
+    gitignore_content: Option<String>,
+    db: State<'_, DbState>,
+) -> AppResult<String> {
+    let (repo, abs_path) = resolve_repo_abs(&db, &repo_id)?;
+    if !abs_path.is_dir() {
+        return Err(AppError::InvalidArgument("目录已不存在".into()));
+    }
+    if abs_path.join(".git").exists() {
+        with_conn(&db, |conn| {
+            conn.execute(
+                "UPDATE code_repos SET vcs_type = 'git' WHERE id = ?1",
+                [&repo.id],
+            )?;
+            Ok(())
+        })?;
+        return Ok("目录已是 Git 仓库，已同步状态".into());
+    }
+    if abs_path.join(".svn").exists() {
+        return Err(AppError::InvalidArgument(
+            "该目录已关联 SVN 工作副本，请勿混用 Git 初始化".into(),
+        ));
+    }
+
+    let init_out = hidden_command("git")
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .arg("init")
+        .current_dir(&abs_path)
+        .output()
+        .map_err(|_| AppError::InvalidArgument("未检测到 git 命令行工具".into()))?;
+    if !init_out.status.success() {
+        let msg = format_command_output(&init_out.stdout, &init_out.stderr, "git init 失败");
+        return Err(AppError::InvalidArgument(format!("git init 失败：{msg}")));
+    }
+
+    with_conn(&db, |conn| {
+        conn.execute(
+            "UPDATE code_repos SET vcs_type = 'git' WHERE id = ?1",
+            [&repo.id],
+        )?;
+        Ok(())
+    })?;
+
+    // Optionally create .gitignore before initial add/commit
+    if create_gitignore.unwrap_or(false) && !abs_path.join(".gitignore").exists() {
+        let items = gitignore_content
+            .as_deref()
+            .map(split_ignore_list)
+            .filter(|list| !list.is_empty())
+            .unwrap_or_else(|| {
+                DEFAULT_IGNORE_PATTERNS
+                    .iter()
+                    .map(|s| s.to_string())
+                    .collect()
+            });
+        let content = format!("{}\n", items.join("\n"));
+        std::fs::write(abs_path.join(".gitignore"), content)?;
+    }
+
+    if initial_commit.unwrap_or(false) {
+        let msg = commit_message
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("chore: initial commit");
+
+        let add_out = hidden_command("git")
+            .env("GIT_TERMINAL_PROMPT", "0")
+            .args(["add", "-A"])
+            .current_dir(&abs_path)
+            .output()
+            .map_err(|_| AppError::InvalidArgument("Git 已初始化，但执行 git add 失败".into()))?;
+        if !add_out.status.success() {
+            let err = format_command_output(&add_out.stdout, &add_out.stderr, "git add 失败");
+            return Ok(format!("Git 仓库已初始化，但暂存文件失败：{err}"));
+        }
+
+        let commit_out = hidden_command("git")
+            .env("GIT_TERMINAL_PROMPT", "0")
+            .args(["-c", "core.quotepath=false", "commit", "-m", msg])
+            .current_dir(&abs_path)
+            .output()
+            .map_err(|_| AppError::InvalidArgument("Git 已初始化，但执行 git commit 失败".into()))?;
+        if !commit_out.status.success() {
+            let err =
+                format_command_output(&commit_out.stdout, &commit_out.stderr, "git commit 失败");
+            return Ok(format!("Git 仓库已初始化，但首次提交失败：{err}"));
+        }
+        return Ok("已完成 Git 初始化并创建首次提交".into());
+    }
+
+    Ok("已完成 Git 初始化".into())
+}
+
+#[allow(clippy::too_many_arguments)]
+#[tauri::command]
+pub fn vcs_import_svn(
+    repo_id: String,
+    url: String,
+    mode: String, // "import_and_checkout" | "checkout_only"
+    message: Option<String>,
+    ignores: Option<String>,
+    write_svn_ignore: Option<bool>,
+    username: Option<String>,
+    password: Option<String>,
+    db: State<'_, DbState>,
+) -> AppResult<String> {
+    let valid_url = validate_svn_url(&url)?;
+    let (repo, abs_path) = resolve_repo_abs(&db, &repo_id)?;
+    if !abs_path.is_dir() {
+        return Err(AppError::InvalidArgument("目录已不存在".into()));
+    }
+    if abs_path.join(".svn").exists() {
+        with_conn(&db, |conn| {
+            conn.execute(
+                "UPDATE code_repos SET vcs_type = 'svn' WHERE id = ?1",
+                [&repo.id],
+            )?;
+            Ok(())
+        })?;
+        return Ok("目录已是 SVN 工作副本，已同步状态".into());
+    }
+    if abs_path.join(".git").exists() {
+        return Err(AppError::InvalidArgument(
+            "该目录已是 Git 仓库，请勿混用 SVN 初始化".into(),
+        ));
+    }
+
+    let svn_missing_msg =
+        "未检测到 svn.exe 命令行工具（TortoiseSVN 安装时需勾选 command line client tools）";
+
+    if mode != "checkout_only" {
+        let msg = message
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("Initial import");
+        let ignore_str = ignores
+            .as_deref()
+            .map(normalize_svn_ignores)
+            .unwrap_or_default();
+
+        let mut import_cmd = hidden_command("svn");
+        import_cmd.args(["import", "--non-interactive", "-m", msg]);
+        if !ignore_str.is_empty() {
+            import_cmd.args([
+                "--config-option",
+                &format!("config:miscellany:global-ignores={ignore_str}"),
+            ]);
+        }
+        append_svn_auth_args(&mut import_cmd, &username, &password);
+        import_cmd.arg(&abs_path).arg(&valid_url);
+
+        let import_out = import_cmd
+            .output()
+            .map_err(|_| AppError::InvalidArgument(svn_missing_msg.into()))?;
+        if !import_out.status.success() {
+            let err = format_command_output(&import_out.stdout, &import_out.stderr, "导入失败");
+            return Err(AppError::InvalidArgument(format!("svn import 失败：{err}")));
+        }
+    }
+
+    // Bind local folder in-place as a real .svn working copy without removing local files
+    let mut co_cmd = hidden_command("svn");
+    co_cmd.args(["checkout", "--force", "--non-interactive"]);
+    append_svn_auth_args(&mut co_cmd, &username, &password);
+    co_cmd.arg(&valid_url).arg(&abs_path);
+
+    let co_out = co_cmd
+        .output()
+        .map_err(|_| AppError::InvalidArgument(svn_missing_msg.into()))?;
+    if !co_out.status.success() {
+        let err = format_command_output(&co_out.stdout, &co_out.stderr, "检出关联失败");
+        return Err(AppError::InvalidArgument(if mode != "checkout_only" {
+            format!("已上传到 SVN，但本地转为工作副本失败（svn checkout --force）：{err}")
+        } else {
+            format!("svn checkout --force 失败：{err}")
+        }));
+    }
+
+    with_conn(&db, |conn| {
+        conn.execute(
+            "UPDATE code_repos SET vcs_type = 'svn' WHERE id = ?1",
+            [&repo.id],
+        )?;
+        Ok(())
+    })?;
+
+    // Optionally apply svn:ignore property on the working copy root so TortoiseSVN/svn status stay clean
+    let mut ignore_note = String::new();
+    if write_svn_ignore.unwrap_or(false) {
+        let items = ignores
+            .as_deref()
+            .map(split_ignore_list)
+            .unwrap_or_default();
+        if !items.is_empty() {
+            let tmp_file = std::env::temp_dir()
+                .join(format!("ph_svn_ignore_{}.txt", Uuid::new_v4()));
+            if std::fs::write(&tmp_file, format!("{}\n", items.join("\n"))).is_ok() {
+                let mut prop_cmd = hidden_command("svn");
+                prop_cmd.args([
+                    "propset",
+                    "svn:ignore",
+                    "-F",
+                    &tmp_file.to_string_lossy(),
+                    &abs_path.to_string_lossy(),
+                    "--non-interactive",
+                ]);
+                append_svn_auth_args(&mut prop_cmd, &username, &password);
+                match prop_cmd.output() {
+                    Ok(out) if out.status.success() => {
+                        ignore_note = format!("，并已写入 svn:ignore（{} 项）", items.len());
+                    }
+                    Ok(out) => {
+                        let err = format_command_output(&out.stdout, &out.stderr, "设置失败");
+                        ignore_note = format!("（svn:ignore 写入未完成：{err}）");
+                    }
+                    Err(_) => {}
+                }
+                let _ = std::fs::remove_file(&tmp_file);
+            }
+        }
+    }
+
+    if mode != "checkout_only" {
+        Ok(format!("已上传到 SVN 并将本地目录转为工作副本{ignore_note}"))
+    } else {
+        Ok(format!(
+            "已关联 SVN 仓库为本地工作副本{ignore_note}"
+        ))
     }
 }
 
@@ -566,5 +1038,58 @@ mod tests {
         assert_eq!(logs.len(), 1);
         assert_eq!(logs[0].short_hash, "r42");
         assert_eq!(logs[0].author, "alice");
+    }
+
+    #[test]
+    fn discovers_plain_dirs_without_nested_repos() {
+        let tmp = std::env::temp_dir().join(format!("ph_vcs_scan_{}", uuid::Uuid::new_v4()));
+        let code_dir = tmp.join("01_code");
+        std::fs::create_dir_all(code_dir.join("front").join("src")).unwrap();
+        std::fs::create_dir_all(code_dir.join("backend").join("node_modules")).unwrap();
+        std::fs::create_dir_all(code_dir.join("apps").join("web").join(".git")).unwrap();
+
+        let mut out = Vec::new();
+        discover_repos(&tmp, &code_dir, 0, &mut out);
+        out.sort();
+
+        assert_eq!(
+            out,
+            vec![
+                ("backend".into(), "01_code/backend".into(), "none".into()),
+                ("front".into(), "01_code/front".into(), "none".into()),
+                ("web".into(), "01_code/apps/web".into(), "git".into()),
+            ]
+        );
+
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn validates_svn_url_and_ignores() {
+        assert!(validate_svn_url("https://svn.example.com/repo/trunk/").is_ok());
+        assert!(validate_svn_url("svn://192.168.1.10/asset_manage").is_ok());
+        assert!(validate_svn_url("not-a-url").is_err());
+        assert_eq!(
+            normalize_svn_ignores("node_modules, dist\n target; .idea"),
+            "node_modules dist target .idea"
+        );
+    }
+
+    #[test]
+    fn parses_simple_gitignore_entries() {
+        let tmp = std::env::temp_dir().join(format!("ph_gi_test_{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&tmp).unwrap();
+        std::fs::write(
+            tmp.join(".gitignore"),
+            "# comment\n\nnode_modules/\ndist/\n*.log\n!keep.log\nsub/dir/\n.idea\n",
+        )
+        .unwrap();
+
+        assert_eq!(
+            parse_gitignore_entries(&tmp),
+            vec!["node_modules", "dist", "*.log", ".idea"]
+        );
+
+        let _ = std::fs::remove_dir_all(&tmp);
     }
 }
