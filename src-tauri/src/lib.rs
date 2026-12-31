@@ -59,6 +59,7 @@ pub fn run() {
             commands::files::read_image_preview,
             // Code & VCS
             commands::vcs::scan_repos,
+            commands::vcs::set_code_scan_mode,
             commands::vcs::get_repo_status,
             commands::vcs::get_repo_log,
             commands::vcs::set_repo_preferred_tool,

@@ -86,7 +86,7 @@ fn normalize_tags(tags: Vec<String>) -> Vec<String> {
 fn load_project_by_id(conn: &Connection, id: &str) -> AppResult<Project> {
     let mut project = conn.query_row(
         "SELECT id, name, dir_name, project_type, status, description, tags,
-                is_pinned, created_at, updated_at
+                COALESCE(code_scan_mode, 'auto'), is_pinned, created_at, updated_at
          FROM projects WHERE id = ?1",
         [id],
         |row| {
@@ -99,9 +99,10 @@ fn load_project_by_id(conn: &Connection, id: &str) -> AppResult<Project> {
                 status: row.get(4)?,
                 description: row.get(5)?,
                 tags: parse_tags(&tags_raw),
-                is_pinned: row.get::<_, i32>(7)? != 0,
-                created_at: row.get(8)?,
-                updated_at: row.get(9)?,
+                code_scan_mode: row.get(7)?,
+                is_pinned: row.get::<_, i32>(8)? != 0,
+                created_at: row.get(9)?,
+                updated_at: row.get(10)?,
                 modules: Vec::new(),
             })
         },
@@ -126,7 +127,7 @@ pub fn list_projects(
     with_conn(&db, |conn| {
         let mut stmt = conn.prepare(
             "SELECT id, name, dir_name, project_type, status, description, tags,
-                    is_pinned, created_at, updated_at
+                    COALESCE(code_scan_mode, 'auto'), is_pinned, created_at, updated_at
              FROM projects
              ORDER BY is_pinned DESC, updated_at DESC",
         )?;
@@ -140,9 +141,10 @@ pub fn list_projects(
                 status: row.get(4)?,
                 description: row.get(5)?,
                 tags: parse_tags(&tags_raw),
-                is_pinned: row.get::<_, i32>(7)? != 0,
-                created_at: row.get(8)?,
-                updated_at: row.get(9)?,
+                code_scan_mode: row.get(7)?,
+                is_pinned: row.get::<_, i32>(8)? != 0,
+                created_at: row.get(9)?,
+                updated_at: row.get(10)?,
                 modules: Vec::new(),
             })
         })?;
@@ -355,12 +357,21 @@ pub fn update_project(
             _ => current.tags.clone(),
         };
         let tags_json = serde_json::to_string(&new_tags)?;
+        let new_code_scan_mode = match patch.get("code_scan_mode").and_then(|v| v.as_str()) {
+            Some(m) if matches!(m, "auto" | "root" | "multi") => m.to_string(),
+            Some(_) => {
+                return Err(AppError::InvalidArgument(
+                    "code_scan_mode 仅支持 auto / root / multi".into(),
+                ))
+            }
+            None => current.code_scan_mode.clone(),
+        };
 
         conn.execute(
             "UPDATE projects
              SET name = ?1, dir_name = ?2, project_type = ?3, status = ?4,
-                 description = ?5, tags = ?6, is_pinned = ?7, updated_at = ?8
-             WHERE id = ?9",
+                 description = ?5, tags = ?6, code_scan_mode = ?7, is_pinned = ?8, updated_at = ?9
+             WHERE id = ?10",
             params![
                 new_name,
                 new_dir_name,
@@ -368,6 +379,7 @@ pub fn update_project(
                 new_status,
                 new_desc,
                 tags_json,
+                new_code_scan_mode,
                 if new_pinned { 1 } else { 0 },
                 now,
                 id

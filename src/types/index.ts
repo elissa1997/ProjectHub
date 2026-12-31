@@ -10,6 +10,7 @@ export type FileModuleKey = Exclude<ModuleKey, 'code' | 'tasks'>
 
 export type ProjectType = 'software' | 'general'
 export type ProjectStatus = 'active' | 'paused' | 'archived'
+export type CodeScanMode = 'auto' | 'root' | 'multi'
 export type ToolKind = 'editor' | 'vcs_gui' | 'general'
 export type TaskStatus = 'todo' | 'in_progress' | 'review' | 'done'
 export type TaskPriority = 'low' | 'medium' | 'high'
@@ -51,6 +52,7 @@ export interface Project {
   status: ProjectStatus
   description: string | null
   tags: string[]
+  code_scan_mode?: CodeScanMode
   is_pinned: boolean
   created_at: string
   updated_at: string

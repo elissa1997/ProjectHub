@@ -33,6 +33,10 @@ pub struct ProjectModule {
     pub sort_order: i32,
 }
 
+fn default_code_scan_mode() -> String {
+    "auto".into()
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Project {
     pub id: String,
@@ -43,6 +47,8 @@ pub struct Project {
     pub description: Option<String>,
     #[serde(default)]
     pub tags: Vec<String>,
+    #[serde(default = "default_code_scan_mode")]
+    pub code_scan_mode: String, // "auto" | "root" | "multi"
     pub is_pinned: bool,
     pub created_at: String,
     pub updated_at: String,

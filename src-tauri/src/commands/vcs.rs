@@ -8,7 +8,7 @@ use uuid::Uuid;
 use crate::db::{with_conn, DbState};
 use crate::error::{AppError, AppResult};
 use crate::models::CodeRepo;
-use crate::utils::hidden_command;
+use crate::utils::{hidden_command, is_temp_or_system_file};
 
 #[derive(Debug, Clone, Serialize)]
 pub struct VcsFileChange {
@@ -261,17 +261,141 @@ fn discover_repos(
     }
 }
 
-#[tauri::command]
-pub fn scan_repos(project_id: String, db: State<'_, DbState>) -> AppResult<Vec<CodeRepo>> {
-    let root = get_workspace_root(&db)?;
-    let (dir_name, code_folder): (String, String) = with_conn(&db, |conn| {
+const PROJECT_MARKER_FILES: &[&str] = &[
+    "package.json",
+    "pnpm-workspace.yaml",
+    "tsconfig.json",
+    "index.html",
+    "cargo.toml",
+    "pyproject.toml",
+    "requirements.txt",
+    "setup.py",
+    "pipfile",
+    "manage.py",
+    "go.mod",
+    "pom.xml",
+    "build.gradle",
+    "build.gradle.kts",
+    "settings.gradle",
+    "settings.gradle.kts",
+    "composer.json",
+    "gemfile",
+    "pubspec.yaml",
+    "package.swift",
+    "mix.exs",
+    "cmakelists.txt",
+    "makefile",
+    "dockerfile",
+    "docker-compose.yml",
+    "docker-compose.yaml",
+    ".gitignore",
+];
+
+fn is_project_marker_file(file_name: &str) -> bool {
+    let lower = file_name.to_lowercase();
+    if PROJECT_MARKER_FILES.contains(&lower.as_str()) {
+        return true;
+    }
+    lower.ends_with(".sln")
+        || lower.ends_with(".slnx")
+        || lower.ends_with(".csproj")
+        || lower.ends_with(".fsproj")
+        || lower.ends_with(".vbproj")
+        || lower.starts_with("vite.config.")
+        || lower.starts_with("next.config.")
+        || lower.starts_with("nuxt.config.")
+}
+
+fn code_dir_vcs_type(code_dir: &Path) -> &'static str {
+    if code_dir.join(".git").exists() {
+        "git"
+    } else if code_dir.join(".svn").exists() {
+        "svn"
+    } else {
+        "none"
+    }
+}
+
+fn should_treat_code_dir_as_root(code_dir: &Path) -> bool {
+    if code_dir_vcs_type(code_dir) != "none" {
+        return true;
+    }
+    let Ok(entries) = std::fs::read_dir(code_dir) else {
+        return false;
+    };
+
+    let mut has_marker = false;
+    let mut has_visible_subdir = false;
+
+    for entry in entries.filter_map(|e| e.ok()) {
+        let path = entry.path();
+        let name = entry.file_name().to_string_lossy().to_string();
+        if path.is_dir() {
+            if name.starts_with('.') || SKIP_SCAN_DIRS.contains(&name.as_str()) {
+                continue;
+            }
+            if has_nested_vcs_repo(&path, 0) {
+                return false;
+            }
+            has_visible_subdir = true;
+        } else if !is_temp_or_system_file(&name) && is_project_marker_file(&name) {
+            has_marker = true;
+        }
+    }
+
+    has_marker || !has_visible_subdir
+}
+
+fn scan_code_dir(
+    project_dir: &Path,
+    code_dir: &Path,
+    code_folder: &str,
+    mode: &str,
+) -> Vec<(String, String, String)> {
+    let root_entry = || {
+        let vcs_type = code_dir_vcs_type(code_dir).to_string();
+        let rel = code_dir
+            .strip_prefix(project_dir)
+            .unwrap_or(code_dir)
+            .to_string_lossy()
+            .replace('\\', "/");
+        let name = code_dir
+            .file_name()
+            .map(|s| s.to_string_lossy().to_string())
+            .unwrap_or_else(|| code_folder.to_string());
+        vec![(name, rel, vcs_type)]
+    };
+
+    match mode {
+        "root" => root_entry(),
+        "multi" => {
+            let mut discovered = Vec::new();
+            discover_repos(project_dir, code_dir, 0, &mut discovered);
+            discovered
+        }
+        _ => {
+            // "auto"
+            if should_treat_code_dir_as_root(code_dir) {
+                root_entry()
+            } else {
+                let mut discovered = Vec::new();
+                discover_repos(project_dir, code_dir, 0, &mut discovered);
+                discovered
+            }
+        }
+    }
+}
+
+fn scan_repos_inner(project_id: &str, db: &DbState) -> AppResult<Vec<CodeRepo>> {
+    let root = get_workspace_root(db)?;
+    let (dir_name, code_folder, scan_mode): (String, String, String) = with_conn(db, |conn| {
         conn.query_row(
-            "SELECT p.dir_name, COALESCE(m.folder_name, '01_code')
+            "SELECT p.dir_name, COALESCE(m.folder_name, '01_code'), COALESCE(p.code_scan_mode, 'auto')
              FROM projects p
              LEFT JOIN project_modules m ON m.project_id = p.id AND m.module_key = 'code'
              WHERE p.id = ?1",
-            [&project_id],
-            |row| Ok((row.get(0)?, row.get(1)?)),
+            [project_id],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
         )
         .map_err(|_| AppError::InvalidArgument("未找到指定项目".into()))
     })?;
@@ -282,16 +406,15 @@ pub fn scan_repos(project_id: String, db: State<'_, DbState>) -> AppResult<Vec<C
         return Ok(Vec::new());
     }
 
-    let mut discovered = Vec::new();
-    discover_repos(&project_dir, &code_dir, 0, &mut discovered);
+    let discovered = scan_code_dir(&project_dir, &code_dir, &code_folder, &scan_mode);
 
-    with_conn(&db, |conn| {
+    with_conn(db, |conn| {
         // Keep existing preferred_tool_id mappings by rel_path
         let mut existing = std::collections::HashMap::<String, (String, Option<String>)>::new();
         let mut stmt = conn.prepare(
             "SELECT id, rel_path, preferred_tool_id FROM code_repos WHERE project_id = ?1",
         )?;
-        let rows = stmt.query_map([&project_id], |r| {
+        let rows = stmt.query_map([project_id], |r| {
             Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, Option<String>>(2)?))
         })?;
         for r in rows {
@@ -299,7 +422,7 @@ pub fn scan_repos(project_id: String, db: State<'_, DbState>) -> AppResult<Vec<C
             existing.insert(rel, (id, pref));
         }
 
-        conn.execute("DELETE FROM code_repos WHERE project_id = ?1", [&project_id])?;
+        conn.execute("DELETE FROM code_repos WHERE project_id = ?1", [project_id])?;
 
         let mut result = Vec::new();
         for (name, rel_path, vcs_type) in discovered {
@@ -314,7 +437,7 @@ pub fn scan_repos(project_id: String, db: State<'_, DbState>) -> AppResult<Vec<C
             )?;
             result.push(CodeRepo {
                 id,
-                project_id: project_id.clone(),
+                project_id: project_id.to_string(),
                 name,
                 rel_path,
                 vcs_type,
@@ -323,6 +446,32 @@ pub fn scan_repos(project_id: String, db: State<'_, DbState>) -> AppResult<Vec<C
         }
         Ok(result)
     })
+}
+
+#[tauri::command]
+pub fn scan_repos(project_id: String, db: State<'_, DbState>) -> AppResult<Vec<CodeRepo>> {
+    scan_repos_inner(&project_id, &db)
+}
+
+#[tauri::command]
+pub fn set_code_scan_mode(
+    project_id: String,
+    mode: String,
+    db: State<'_, DbState>,
+) -> AppResult<Vec<CodeRepo>> {
+    if !matches!(mode.as_str(), "auto" | "root" | "multi") {
+        return Err(AppError::InvalidArgument(
+            "代码目录模式仅支持 auto / root / multi".into(),
+        ));
+    }
+    with_conn(&db, |conn| {
+        conn.execute(
+            "UPDATE projects SET code_scan_mode = ?1 WHERE id = ?2",
+            params![mode, project_id],
+        )?;
+        Ok(())
+    })?;
+    scan_repos_inner(&project_id, &db)
 }
 
 pub fn parse_git_status(output: &str) -> RepoStatus {
@@ -1278,6 +1427,79 @@ mod tests {
             vec!["node_modules", "dist", "*.log", ".idea"]
         );
 
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn auto_detects_single_repo_root_and_honors_override() {
+        let mk_tmp = || {
+            let tmp = std::env::temp_dir().join(format!("ph_single_repo_{}", uuid::Uuid::new_v4()));
+            let code = tmp.join("01_code");
+            std::fs::create_dir_all(&code).unwrap();
+            (tmp, code)
+        };
+
+        // 1. Empty 01_code -> auto treats 01_code as root
+        let (tmp, code) = mk_tmp();
+        assert_eq!(
+            scan_code_dir(&tmp, &code, "01_code", "auto"),
+            vec![("01_code".into(), "01_code".into(), "none".into())]
+        );
+        assert!(scan_code_dir(&tmp, &code, "01_code", "multi").is_empty());
+        let _ = std::fs::remove_dir_all(&tmp);
+
+        // 2. Flat files only -> auto treats 01_code as root
+        let (tmp, code) = mk_tmp();
+        std::fs::write(code.join("main.py"), "print(1)\n").unwrap();
+        assert_eq!(
+            scan_code_dir(&tmp, &code, "01_code", "auto"),
+            vec![("01_code".into(), "01_code".into(), "none".into())]
+        );
+        let _ = std::fs::remove_dir_all(&tmp);
+
+        // 3. Project marker + subdirs -> auto treats 01_code as root; multi lists subdirs
+        let (tmp, code) = mk_tmp();
+        std::fs::write(code.join("package.json"), "{}").unwrap();
+        std::fs::create_dir_all(code.join("src")).unwrap();
+        assert_eq!(
+            scan_code_dir(&tmp, &code, "01_code", "auto"),
+            vec![("01_code".into(), "01_code".into(), "none".into())]
+        );
+        assert_eq!(
+            scan_code_dir(&tmp, &code, "01_code", "multi"),
+            vec![("src".into(), "01_code/src".into(), "none".into())]
+        );
+        let _ = std::fs::remove_dir_all(&tmp);
+
+        // 4. Plain subdirs without markers -> auto lists subdirs; root forces 01_code
+        let (tmp, code) = mk_tmp();
+        std::fs::create_dir_all(code.join("backend")).unwrap();
+        std::fs::create_dir_all(code.join("frontend")).unwrap();
+        assert_eq!(
+            scan_code_dir(&tmp, &code, "01_code", "auto"),
+            vec![
+                ("backend".into(), "01_code/backend".into(), "none".into()),
+                ("frontend".into(), "01_code/frontend".into(), "none".into()),
+            ]
+        );
+        assert_eq!(
+            scan_code_dir(&tmp, &code, "01_code", "root"),
+            vec![("01_code".into(), "01_code".into(), "none".into())]
+        );
+        let _ = std::fs::remove_dir_all(&tmp);
+
+        // 5. Nested git repo + marker file -> auto prefers nested multi-repo; root forces 01_code
+        let (tmp, code) = mk_tmp();
+        std::fs::write(code.join("package.json"), "{}").unwrap();
+        std::fs::create_dir_all(code.join("apps").join("web").join(".git")).unwrap();
+        assert_eq!(
+            scan_code_dir(&tmp, &code, "01_code", "auto"),
+            vec![("web".into(), "01_code/apps/web".into(), "git".into())]
+        );
+        assert_eq!(
+            scan_code_dir(&tmp, &code, "01_code", "root"),
+            vec![("01_code".into(), "01_code".into(), "none".into())]
+        );
         let _ = std::fs::remove_dir_all(&tmp);
     }
 }

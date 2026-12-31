@@ -65,6 +65,7 @@ pub fn run_migrations(conn: &Connection) -> AppResult<()> {
             status       TEXT NOT NULL DEFAULT 'active',
             description  TEXT,
             tags         TEXT NOT NULL DEFAULT '[]',
+            code_scan_mode TEXT NOT NULL DEFAULT 'auto',
             is_pinned    INTEGER NOT NULL DEFAULT 0,
             created_at   TEXT NOT NULL,
             updated_at   TEXT NOT NULL
@@ -155,6 +156,26 @@ pub fn run_migrations(conn: &Connection) -> AppResult<()> {
     if !has_run_as_admin {
         conn.execute(
             "ALTER TABLE external_tools ADD COLUMN run_as_admin INTEGER NOT NULL DEFAULT 0",
+            [],
+        )?;
+    }
+
+    // Incremental migration for existing databases missing `projects.code_scan_mode`.
+    let has_code_scan_mode: bool = {
+        let mut stmt = conn.prepare("PRAGMA table_info(projects)")?;
+        let mut found = false;
+        let cols = stmt.query_map([], |row| row.get::<_, String>(1))?;
+        for col in cols {
+            if col.as_deref() == Ok("code_scan_mode") {
+                found = true;
+                break;
+            }
+        }
+        found
+    };
+    if !has_code_scan_mode {
+        conn.execute(
+            "ALTER TABLE projects ADD COLUMN code_scan_mode TEXT NOT NULL DEFAULT 'auto'",
             [],
         )?;
     }

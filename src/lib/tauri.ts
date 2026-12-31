@@ -2,6 +2,7 @@ import { invoke } from '@tauri-apps/api/core'
 import { listen, type UnlistenFn } from '@tauri-apps/api/event'
 import type {
   CodeRepo,
+  CodeScanMode,
   ConflictMode,
   CreateProjectPayload,
   ExternalTool,
@@ -143,6 +144,8 @@ export const api = {
   // Code & VCS
   scanRepos: (projectId: string) =>
     invoke<CodeRepo[]>('scan_repos', { projectId }),
+  setCodeScanMode: (projectId: string, mode: CodeScanMode) =>
+    invoke<CodeRepo[]>('set_code_scan_mode', { projectId, mode }),
   getRepoStatus: (repoId: string) =>
     invoke<RepoStatus>('get_repo_status', { repoId }),
   getRepoLog: (repoId: string, limit?: number) =>

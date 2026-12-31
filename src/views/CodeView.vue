@@ -9,6 +9,8 @@ import {
   ExternalLink,
   FolderGit2,
   FolderOpen,
+  FolderRoot,
+  FolderTree,
   GitBranch,
   GitCommitHorizontal,
   History,
@@ -24,12 +26,26 @@ import InitVcsModal from '@/components/code/InitVcsModal.vue'
 import { Select } from '@/components/ui/select'
 import { api } from '@/lib/tauri'
 import { useAppStore } from '@/stores/app'
-import type { CodeRepo, RepoStatus, VcsCommit } from '@/types'
+import type { CodeRepo, CodeScanMode, RepoStatus, VcsCommit } from '@/types'
 
 const store = useAppStore()
 
 const repos = ref<CodeRepo[]>([])
 const scanning = ref(false)
+const switchingMode = ref(false)
+
+const codeFolder = computed(
+  () =>
+    store.activeProject?.modules.find((m) => m.module_key === 'code')
+      ?.folder_name || '01_code',
+)
+const isShowingCodeRoot = computed(
+  () =>
+    repos.value.length === 1 && repos.value[0].rel_path === codeFolder.value,
+)
+const isCodeRootVcs = computed(
+  () => isShowingCodeRoot.value && repos.value[0].vcs_type !== 'none',
+)
 const statusMap = reactive<Record<string, RepoStatus | null>>({})
 const logMap = reactive<Record<string, VcsCommit[]>>({})
 const errorMap = reactive<Record<string, string | null>>({})
@@ -201,6 +217,31 @@ function repoAbsPath(repo: CodeRepo): string {
   return `${root}\\${dir}\\${repo.rel_path.replace(/\//g, '\\')}`
 }
 
+async function toggleCodeScanMode() {
+  const p = store.activeProject
+  if (!p) return
+  const nextMode: CodeScanMode = isShowingCodeRoot.value ? 'multi' : 'root'
+  switchingMode.value = true
+  try {
+    repos.value = await api.setCodeScanMode(p.id, nextMode)
+    p.code_scan_mode = nextMode
+    for (const r of repos.value) {
+      if (expandedIds[r.id] === undefined) expandedIds[r.id] = true
+    }
+    await refreshAllStatuses()
+    store.showToast(
+      nextMode === 'root'
+        ? `已将 ${codeFolder.value} 作为单仓库根目录`
+        : `已切换为扫描 ${codeFolder.value} 下子目录`,
+      'success',
+    )
+  } catch (err) {
+    store.showToast(String(err), 'error')
+  } finally {
+    switchingMode.value = false
+  }
+}
+
 async function scanAndLoad() {
   const p = store.activeProject
   if (!p) return
@@ -303,6 +344,22 @@ onMounted(() => {
           + 前往全局设置配置编辑器
         </button>
         <button
+          v-if="!isCodeRootVcs"
+          type="button"
+          :disabled="switchingMode || scanning"
+          class="inline-flex items-center gap-1.5 rounded-md border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700"
+          :title="
+            isShowingCodeRoot
+              ? `改为扫描 ${codeFolder} 下的子目录/多仓库`
+              : `直接将 ${codeFolder} 目录本身作为单个仓库根目录管理`
+          "
+          @click="toggleCodeScanMode"
+        >
+          <FolderTree v-if="isShowingCodeRoot" class="h-3.5 w-3.5" />
+          <FolderRoot v-else class="h-3.5 w-3.5" />
+          {{ isShowingCodeRoot ? '扫描子目录' : `以 ${codeFolder} 为单仓库` }}
+        </button>
+        <button
           type="button"
           :disabled="scanning"
           class="inline-flex items-center gap-1.5 rounded-md border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700"
@@ -332,8 +389,17 @@ onMounted(() => {
         暂未检测到代码目录或仓库
       </p>
       <p class="mt-1 max-w-md text-xs text-slate-400">
-        将代码文件夹或 Git / SVN 仓库放到本项目的 01_code 目录下，然后点击「重新扫描仓库」。
+        将代码文件夹或 Git / SVN 仓库放到本项目的 {{ codeFolder }} 目录下，然后点击「重新扫描仓库」，或直接将 {{ codeFolder }} 作为单仓库根目录使用。
       </p>
+      <button
+        type="button"
+        :disabled="switchingMode"
+        class="mt-4 inline-flex items-center gap-1.5 rounded-md bg-blue-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-blue-700 disabled:opacity-50"
+        @click="toggleCodeScanMode"
+      >
+        <FolderRoot class="h-3.5 w-3.5" />
+        以 {{ codeFolder }} 为单仓库
+      </button>
     </div>
 
     <!-- Repo cards -->
@@ -357,6 +423,12 @@ onMounted(() => {
             <ChevronRight v-else class="h-4 w-4 shrink-0 text-slate-400" />
             <span class="truncate text-sm font-semibold text-slate-900 dark:text-slate-100">
               {{ repo.name }}
+            </span>
+            <span
+              v-if="repo.rel_path === codeFolder"
+              class="rounded bg-blue-50 px-1.5 py-0.5 text-[10px] font-medium text-blue-700 dark:bg-blue-950/60 dark:text-blue-300"
+            >
+              根目录
             </span>
             <span
               :class="[
