@@ -2624,7 +2624,7 @@ dependencies = [
 
 [[package]]
 name = "project-hub"
-version = "1.0.1"
+version = "1.0.3"
 dependencies = [
  "chrono",
  "notify",
