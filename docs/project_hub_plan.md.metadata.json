@@ -1,0 +1,6 @@
+{
+  "summary":  "细化版 ProjectHub 设计方案（Tauri 2 + Vue 3）：移除老项目纳管复杂度，强化四个资料模块的完整文件/文件夹操作与基于 notify 的实时双向磁盘同步，将 IDE/外部工具全面收口为全局配置，并更新表结构、IPC 接口、UI 布局与 P0/P1 路线。",
+  "updatedAt":  "2026-12-30T16:12:40.322323600Z",
+  "requestFeedback":  true,
+  "userFacing":  true
+}
