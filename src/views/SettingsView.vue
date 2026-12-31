@@ -11,6 +11,7 @@ import {
   Play,
   Plus,
   Save,
+  Shield,
   Sparkles,
   Trash2,
   Wrench,
@@ -173,6 +174,7 @@ function startAddTool() {
     show_in_toolbar: true,
     is_default: false,
     enabled: true,
+    run_as_admin: false,
     sort_order: store.tools.length * 10,
   }
 }
@@ -226,7 +228,7 @@ async function handleDeleteTool(id: string) {
 
 async function toggleToolFlag(
   tool: ExternalTool,
-  field: 'show_in_toolbar' | 'enabled' | 'is_default',
+  field: 'show_in_toolbar' | 'enabled' | 'is_default' | 'run_as_admin',
 ) {
   const updated = { ...tool, [field]: !tool[field] }
   await api.saveTool(updated)
@@ -330,7 +332,7 @@ async function handleOpenBackupDir() {
           />
           <button
             type="button"
-            class="inline-flex items-center gap-1.5 rounded-md border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200"
+            class="inline-flex items-center gap-1.5 rounded-md border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700"
             @click="pickWorkspaceFolder"
           >
             <FolderOpen class="h-3.5 w-3.5" />
@@ -433,7 +435,7 @@ async function handleOpenBackupDir() {
             <button
               type="button"
               :disabled="detecting"
-              class="inline-flex items-center gap-1.5 rounded-md border border-blue-200 bg-blue-50 px-2.5 py-1.5 text-xs font-medium text-blue-700 hover:bg-blue-100 disabled:opacity-50 dark:border-blue-900 dark:bg-blue-950/60 dark:text-blue-300"
+              class="inline-flex items-center gap-1.5 rounded-md border border-blue-200 bg-blue-50 px-2.5 py-1.5 text-xs font-medium text-blue-700 hover:bg-blue-100 disabled:opacity-50 dark:border-blue-900 dark:bg-blue-950/60 dark:text-blue-300 dark:hover:bg-blue-900/60"
               @click="handleDetectTools"
             >
               <Sparkles class="h-3.5 w-3.5" />
@@ -503,15 +505,15 @@ async function handleOpenBackupDir() {
             />
             <button
               type="button"
-              class="rounded-md border border-slate-200 bg-white px-3 py-1.5 text-xs hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-800"
+              class="rounded-md border border-slate-200 bg-white px-3 py-1.5 text-xs hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700"
               @click="pickToolExe"
             >
               选择 .exe
             </button>
           </div>
 
-          <div class="flex items-center justify-between">
-            <div class="flex items-center gap-4 text-xs text-slate-700 dark:text-slate-300">
+          <div class="flex flex-wrap items-center justify-between gap-2">
+            <div class="flex flex-wrap items-center gap-4 text-xs text-slate-700 dark:text-slate-300">
               <label class="flex cursor-pointer items-center gap-1.5">
                 <Checkbox v-model="editingTool.show_in_toolbar" />
                 平铺显示在工具栏
@@ -519,6 +521,13 @@ async function handleOpenBackupDir() {
               <label class="flex cursor-pointer items-center gap-1.5">
                 <Checkbox v-model="editingTool.is_default" />
                 设为同类默认
+              </label>
+              <label
+                class="flex cursor-pointer items-center gap-1.5"
+                title="仅对启动的外部工具触发 Windows UAC 提权；ProjectHub 自身保持普通权限，不影响资源管理器拖入文件"
+              >
+                <Checkbox v-model="editingTool.run_as_admin" />
+                以管理员身份运行
               </label>
               <label class="flex cursor-pointer items-center gap-1.5">
                 <Checkbox v-model="editingTool.enabled" />
@@ -528,7 +537,7 @@ async function handleOpenBackupDir() {
             <div class="flex gap-2">
               <button
                 type="button"
-                class="rounded-md border border-slate-200 bg-white px-3 py-1 text-xs dark:border-slate-700 dark:bg-slate-800"
+                class="rounded-md border border-slate-200 bg-white px-3 py-1 text-xs hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700"
                 @click="editingTool = null"
               >
                 取消
@@ -594,10 +603,24 @@ async function handleOpenBackupDir() {
               <button
                 type="button"
                 :class="[
-                  'rounded px-2 py-0.5 text-[11px] border',
+                  'inline-flex items-center gap-1 rounded px-2 py-0.5 text-[11px] border transition-colors',
+                  tool.run_as_admin
+                    ? 'border-amber-200 bg-amber-50 text-amber-700 hover:bg-amber-100 dark:border-amber-800/80 dark:bg-amber-950/60 dark:text-amber-300 dark:hover:bg-amber-900/60'
+                    : 'border-slate-200 text-slate-400 hover:bg-slate-50 dark:border-slate-700 dark:hover:bg-slate-800',
+                ]"
+                title="开启后仅对该工具触发 UAC 管理员启动；ProjectHub 自身保持普通权限，不影响文件拖入"
+                @click="toggleToolFlag(tool, 'run_as_admin')"
+              >
+                <Shield class="h-3 w-3" />
+                管理员
+              </button>
+              <button
+                type="button"
+                :class="[
+                  'rounded px-2 py-0.5 text-[11px] border transition-colors',
                   tool.show_in_toolbar
-                    ? 'border-blue-200 bg-blue-50 text-blue-700 dark:border-blue-800 dark:bg-blue-950/50 dark:text-blue-300'
-                    : 'border-slate-200 text-slate-400 dark:border-slate-700',
+                    ? 'border-blue-200 bg-blue-50 text-blue-700 hover:bg-blue-100 dark:border-blue-800 dark:bg-blue-950/50 dark:text-blue-300 dark:hover:bg-blue-900/60'
+                    : 'border-slate-200 text-slate-400 hover:bg-slate-50 dark:border-slate-700 dark:hover:bg-slate-800',
                 ]"
                 @click="toggleToolFlag(tool, 'show_in_toolbar')"
               >
@@ -621,7 +644,7 @@ async function handleOpenBackupDir() {
               </button>
               <button
                 type="button"
-                class="rounded border border-slate-200 p-1 text-emerald-600 hover:bg-emerald-50 dark:border-slate-700"
+                class="rounded border border-slate-200 p-1 text-emerald-600 hover:bg-emerald-50 dark:border-slate-700 dark:hover:bg-emerald-950/50"
                 title="测试启动"
                 @click="testLaunchTool(tool)"
               >
@@ -629,14 +652,14 @@ async function handleOpenBackupDir() {
               </button>
               <button
                 type="button"
-                class="rounded border border-slate-200 px-2 py-1 text-[11px] text-slate-600 hover:bg-slate-50 dark:border-slate-700 dark:text-slate-300"
+                class="rounded border border-slate-200 px-2 py-1 text-[11px] text-slate-600 hover:bg-slate-50 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800"
                 @click="startEditTool(tool)"
               >
                 编辑
               </button>
               <button
                 type="button"
-                class="rounded border border-slate-200 p-1 text-rose-500 hover:bg-rose-50 dark:border-slate-700"
+                class="rounded border border-slate-200 p-1 text-rose-500 hover:bg-rose-50 dark:border-slate-700 dark:hover:bg-rose-950/50"
                 title="删除"
                 @click="handleDeleteTool(tool.id)"
               >
@@ -661,7 +684,7 @@ async function handleOpenBackupDir() {
         <div class="flex flex-wrap gap-2">
           <button
             type="button"
-            class="inline-flex items-center gap-1.5 rounded-md border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200"
+            class="inline-flex items-center gap-1.5 rounded-md border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700"
             @click="handleBackup"
           >
             <HardDriveDownload class="h-3.5 w-3.5" />
@@ -669,7 +692,7 @@ async function handleOpenBackupDir() {
           </button>
           <button
             type="button"
-            class="inline-flex items-center gap-1.5 rounded-md border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200"
+            class="inline-flex items-center gap-1.5 rounded-md border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700"
             @click="handleExportJson"
           >
             <Download class="h-3.5 w-3.5" />
@@ -677,7 +700,7 @@ async function handleOpenBackupDir() {
           </button>
           <button
             type="button"
-            class="inline-flex items-center gap-1.5 rounded-md border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200"
+            class="inline-flex items-center gap-1.5 rounded-md border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700"
             @click="handleOpenBackupDir"
           >
             <FolderOpen class="h-3.5 w-3.5" />

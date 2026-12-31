@@ -14,7 +14,7 @@ pub fn list_tools(db: State<'_, DbState>) -> AppResult<Vec<ExternalTool>> {
     with_conn(&db, |conn| {
         let mut stmt = conn.prepare(
             "SELECT id, name, exe_path, args_template, kind, icon_key,
-                    show_in_toolbar, is_default, enabled, sort_order
+                    show_in_toolbar, is_default, enabled, run_as_admin, sort_order
              FROM external_tools
              ORDER BY sort_order ASC, name ASC",
         )?;
@@ -29,7 +29,8 @@ pub fn list_tools(db: State<'_, DbState>) -> AppResult<Vec<ExternalTool>> {
                 show_in_toolbar: row.get::<_, i32>(6)? != 0,
                 is_default: row.get::<_, i32>(7)? != 0,
                 enabled: row.get::<_, i32>(8)? != 0,
-                sort_order: row.get(9)?,
+                run_as_admin: row.get::<_, i32>(9)? != 0,
+                sort_order: row.get(10)?,
             })
         })?;
         let mut list = Vec::new();
@@ -66,8 +67,8 @@ pub fn save_tool(mut tool: ExternalTool, db: State<'_, DbState>) -> AppResult<Ex
         conn.execute(
             "INSERT INTO external_tools (
                 id, name, exe_path, args_template, kind, icon_key,
-                show_in_toolbar, is_default, enabled, sort_order
-            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
+                show_in_toolbar, is_default, enabled, run_as_admin, sort_order
+            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)
             ON CONFLICT(id) DO UPDATE SET
                 name = excluded.name,
                 exe_path = excluded.exe_path,
@@ -77,6 +78,7 @@ pub fn save_tool(mut tool: ExternalTool, db: State<'_, DbState>) -> AppResult<Ex
                 show_in_toolbar = excluded.show_in_toolbar,
                 is_default = excluded.is_default,
                 enabled = excluded.enabled,
+                run_as_admin = excluded.run_as_admin,
                 sort_order = excluded.sort_order",
             params![
                 tool.id,
@@ -88,6 +90,7 @@ pub fn save_tool(mut tool: ExternalTool, db: State<'_, DbState>) -> AppResult<Ex
                 if tool.show_in_toolbar { 1 } else { 0 },
                 if tool.is_default { 1 } else { 0 },
                 if tool.enabled { 1 } else { 0 },
+                if tool.run_as_admin { 1 } else { 0 },
                 tool.sort_order,
             ],
         )?;
@@ -204,6 +207,7 @@ pub fn detect_local_tools() -> AppResult<Vec<ExternalTool>> {
                 show_in_toolbar,
                 is_default: false,
                 enabled: true,
+                run_as_admin: false,
                 sort_order: (found.len() as i32) * 10,
             });
         }
@@ -308,6 +312,7 @@ pub fn detect_local_tools() -> AppResult<Vec<ExternalTool>> {
                 show_in_toolbar: false,
                 is_default: false,
                 enabled: true,
+                run_as_admin: false,
                 sort_order: (found.len() as i32) * 10,
             });
         }
@@ -348,11 +353,11 @@ pub fn launch_tool(
     target_path: String,
     db: State<'_, DbState>,
 ) -> AppResult<()> {
-    let (exe_path, args_template): (String, String) = with_conn(&db, |conn| {
+    let (exe_path, args_template, run_as_admin): (String, String, bool) = with_conn(&db, |conn| {
         conn.query_row(
-            "SELECT exe_path, args_template FROM external_tools WHERE id = ?1",
+            "SELECT exe_path, args_template, run_as_admin FROM external_tools WHERE id = ?1",
             params![tool_id],
-            |row| Ok((row.get(0)?, row.get(1)?)),
+            |row| Ok((row.get(0)?, row.get(1)?, row.get::<_, i32>(2)? != 0)),
         )
         .map_err(|_| AppError::InvalidArgument("未找到指定的外部工具".into()))
     })?;
@@ -374,6 +379,26 @@ pub fn launch_tool(
         .replace("{path}", &target_path)
         .replace("{parent}", &parent);
 
+    #[cfg(target_os = "windows")]
+    if run_as_admin {
+        let script = "if ($env:PH_ARGS) { Start-Process -FilePath $env:PH_EXE -ArgumentList $env:PH_ARGS -Verb RunAs } else { Start-Process -FilePath $env:PH_EXE -Verb RunAs }";
+        let output = hidden_command("powershell")
+            .args(["-NoProfile", "-WindowStyle", "Hidden", "-Command", script])
+            .env("PH_EXE", &exe_path)
+            .env("PH_ARGS", rendered.trim())
+            .output()?;
+        if !output.status.success() {
+            let err = String::from_utf8_lossy(&output.stderr).trim().to_string();
+            return Err(AppError::InvalidArgument(if err.is_empty() {
+                "已取消管理员授权或启动失败".into()
+            } else {
+                format!("以管理员身份启动失败：{err}")
+            }));
+        }
+        return Ok(());
+    }
+
+    let _ = run_as_admin;
     let args = split_args(&rendered);
     let mut cmd = std::process::Command::new(&exe_path);
     cmd.args(args);

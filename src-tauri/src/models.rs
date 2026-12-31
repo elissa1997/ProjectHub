@@ -19,6 +19,8 @@ pub struct ExternalTool {
     pub show_in_toolbar: bool,
     pub is_default: bool,
     pub enabled: bool,
+    #[serde(default)]
+    pub run_as_admin: bool,
     pub sort_order: i32,
 }
 

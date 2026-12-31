@@ -31,6 +31,7 @@ export interface ExternalTool {
   show_in_toolbar: boolean
   is_default: boolean
   enabled: boolean
+  run_as_admin: boolean
   sort_order: number
 }
 

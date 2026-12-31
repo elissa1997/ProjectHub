@@ -53,6 +53,7 @@ pub fn run_migrations(conn: &Connection) -> AppResult<()> {
             show_in_toolbar INTEGER NOT NULL DEFAULT 0,
             is_default      INTEGER NOT NULL DEFAULT 0,
             enabled         INTEGER NOT NULL DEFAULT 1,
+            run_as_admin    INTEGER NOT NULL DEFAULT 0,
             sort_order      INTEGER NOT NULL DEFAULT 0
         );
 
@@ -134,6 +135,26 @@ pub fn run_migrations(conn: &Connection) -> AppResult<()> {
     if !has_tags {
         conn.execute(
             "ALTER TABLE projects ADD COLUMN tags TEXT NOT NULL DEFAULT '[]'",
+            [],
+        )?;
+    }
+
+    // Incremental migration for existing databases missing `external_tools.run_as_admin`.
+    let has_run_as_admin: bool = {
+        let mut stmt = conn.prepare("PRAGMA table_info(external_tools)")?;
+        let mut found = false;
+        let cols = stmt.query_map([], |row| row.get::<_, String>(1))?;
+        for col in cols {
+            if col.as_deref() == Ok("run_as_admin") {
+                found = true;
+                break;
+            }
+        }
+        found
+    };
+    if !has_run_as_admin {
+        conn.execute(
+            "ALTER TABLE external_tools ADD COLUMN run_as_admin INTEGER NOT NULL DEFAULT 0",
             [],
         )?;
     }
