@@ -167,7 +167,7 @@ async function handleSubmit() {
                 'rounded-lg border px-3 py-2 text-left text-xs transition-colors',
                 projectType === 'software'
                   ? 'border-blue-500 bg-blue-50 text-blue-800 dark:bg-blue-950/60 dark:text-blue-200'
-                  : 'border-slate-200 text-slate-600 hover:bg-slate-50 dark:border-slate-700 dark:text-slate-300',
+                  : 'border-slate-200 text-slate-600 hover:bg-slate-50 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800',
               ]"
               @click="applyPreset('software')"
             >
@@ -180,7 +180,7 @@ async function handleSubmit() {
                 'rounded-lg border px-3 py-2 text-left text-xs transition-colors',
                 projectType === 'general'
                   ? 'border-blue-500 bg-blue-50 text-blue-800 dark:bg-blue-950/60 dark:text-blue-200'
-                  : 'border-slate-200 text-slate-600 hover:bg-slate-50 dark:border-slate-700 dark:text-slate-300',
+                  : 'border-slate-200 text-slate-600 hover:bg-slate-50 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800',
               ]"
               @click="applyPreset('general')"
             >

@@ -249,7 +249,7 @@ async function handleDelete() {
             <button
               v-if="!showDeletePanel"
               type="button"
-              class="inline-flex items-center gap-1 rounded-md border border-rose-200 bg-white px-2 py-1 text-[11px] font-medium text-rose-600 hover:bg-rose-50 dark:border-rose-800 dark:bg-slate-900"
+              class="inline-flex items-center gap-1 rounded-md border border-rose-200 bg-white px-2 py-1 text-[11px] font-medium text-rose-600 hover:bg-rose-50 dark:border-rose-800 dark:bg-slate-900 dark:text-rose-400 dark:hover:bg-rose-950/50"
               @click="showDeletePanel = true"
             >
               <Trash2 class="h-3 w-3" />
@@ -267,7 +267,7 @@ async function handleDelete() {
             <div class="flex justify-end gap-2">
               <button
                 type="button"
-                class="rounded px-2 py-1 text-[11px] text-slate-600 hover:bg-white"
+                class="rounded px-2 py-1 text-[11px] text-slate-600 hover:bg-white dark:text-slate-300 dark:hover:bg-slate-800"
                 @click="showDeletePanel = false"
               >
                 取消
@@ -289,7 +289,7 @@ async function handleDelete() {
         <div class="flex justify-end gap-2 pt-1">
           <button
             type="button"
-            class="rounded-md border border-slate-200 px-3.5 py-1.5 text-xs font-medium text-slate-600 hover:bg-slate-50 dark:border-slate-700 dark:text-slate-300"
+            class="rounded-md border border-slate-200 px-3.5 py-1.5 text-xs font-medium text-slate-600 hover:bg-slate-50 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800"
             @click="store.showProjectSettingsModal = false"
           >
             取消

@@ -873,7 +873,7 @@ onBeforeUnmount(() => {
         </button>
         <button
           type="button"
-          class="inline-flex items-center gap-1 rounded-md border border-slate-200 bg-white px-2 py-1.5 text-xs text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200"
+          class="inline-flex items-center gap-1 rounded-md border border-slate-200 bg-white px-2 py-1.5 text-xs text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700"
           @click="openCreateFile"
         >
           <FilePlus2 class="h-3.5 w-3.5" />
@@ -881,7 +881,7 @@ onBeforeUnmount(() => {
         </button>
         <button
           type="button"
-          class="inline-flex items-center gap-1 rounded-md border border-slate-200 bg-white px-2 py-1.5 text-xs text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200"
+          class="inline-flex items-center gap-1 rounded-md border border-slate-200 bg-white px-2 py-1.5 text-xs text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700"
           @click="handleImport(false)"
         >
           <Upload class="h-3.5 w-3.5" />
@@ -889,7 +889,7 @@ onBeforeUnmount(() => {
         </button>
         <button
           type="button"
-          class="inline-flex items-center gap-1 rounded-md border border-slate-200 bg-white px-2 py-1.5 text-xs text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200"
+          class="inline-flex items-center gap-1 rounded-md border border-slate-200 bg-white px-2 py-1.5 text-xs text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700"
           @click="handleImport(true)"
         >
           <FolderOpen class="h-3.5 w-3.5" />
@@ -901,7 +901,7 @@ onBeforeUnmount(() => {
         <button
           type="button"
           :disabled="selectedPaths.size === 0"
-          class="rounded-md border border-slate-200 bg-white p-1.5 text-slate-600 hover:bg-slate-50 disabled:opacity-40 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300"
+          class="rounded-md border border-slate-200 bg-white p-1.5 text-slate-600 hover:bg-slate-50 disabled:opacity-40 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300 dark:hover:bg-slate-700"
           title="复制 (Ctrl+C)"
           @click="copySelected"
         >
@@ -910,7 +910,7 @@ onBeforeUnmount(() => {
         <button
           type="button"
           :disabled="selectedPaths.size === 0"
-          class="rounded-md border border-slate-200 bg-white p-1.5 text-slate-600 hover:bg-slate-50 disabled:opacity-40 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300"
+          class="rounded-md border border-slate-200 bg-white p-1.5 text-slate-600 hover:bg-slate-50 disabled:opacity-40 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300 dark:hover:bg-slate-700"
           title="剪切 (Ctrl+X)"
           @click="cutSelected"
         >
@@ -919,7 +919,7 @@ onBeforeUnmount(() => {
         <button
           type="button"
           :disabled="!clipboard"
-          class="rounded-md border border-slate-200 bg-white p-1.5 text-slate-600 hover:bg-slate-50 disabled:opacity-40 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300"
+          class="rounded-md border border-slate-200 bg-white p-1.5 text-slate-600 hover:bg-slate-50 disabled:opacity-40 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300 dark:hover:bg-slate-700"
           title="粘贴 (Ctrl+V)"
           @click="pasteClipboard"
         >
@@ -928,7 +928,7 @@ onBeforeUnmount(() => {
         <button
           type="button"
           :disabled="selectedPaths.size === 0"
-          class="rounded-md border border-slate-200 bg-white p-1.5 text-rose-500 hover:bg-rose-50 disabled:opacity-40 dark:border-slate-700 dark:bg-slate-800"
+          class="rounded-md border border-slate-200 bg-white p-1.5 text-rose-500 hover:bg-rose-50 disabled:opacity-40 dark:border-slate-700 dark:bg-slate-800 dark:hover:bg-rose-950/50"
           title="移至回收站 (Del)"
           @click="trashSelected()"
         >
@@ -996,7 +996,7 @@ onBeforeUnmount(() => {
 
         <button
           type="button"
-          class="rounded-md border border-slate-200 bg-white p-1.5 text-slate-600 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300"
+          class="rounded-md border border-slate-200 bg-white p-1.5 text-slate-600 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300 dark:hover:bg-slate-700"
           title="刷新"
           @click="loadDir()"
         >
@@ -1004,7 +1004,7 @@ onBeforeUnmount(() => {
         </button>
         <button
           type="button"
-          class="inline-flex items-center gap-1 rounded-md border border-slate-200 bg-white px-2 py-1.5 text-xs text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200"
+          class="inline-flex items-center gap-1 rounded-md border border-slate-200 bg-white px-2 py-1.5 text-xs text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700"
           @click="api.revealInExplorer(currentAbsDir)"
         >
           <FolderOpen class="h-3.5 w-3.5" />
@@ -1250,7 +1250,7 @@ onBeforeUnmount(() => {
       <button
         v-if="orphanNotes.length > 0"
         type="button"
-        class="inline-flex items-center gap-1 rounded-full border border-amber-200 bg-amber-50 px-2 py-0.5 text-[10px] font-medium text-amber-700 hover:bg-amber-100 dark:border-amber-800/80 dark:bg-amber-950/60 dark:text-amber-300"
+        class="inline-flex items-center gap-1 rounded-full border border-amber-200 bg-amber-50 px-2 py-0.5 text-[10px] font-medium text-amber-700 hover:bg-amber-100 dark:border-amber-800/80 dark:bg-amber-950/60 dark:text-amber-300 dark:hover:bg-amber-900/60"
         @click="showOrphanModal = true"
       >
         <AlertTriangle class="h-3 w-3" />
@@ -1449,7 +1449,7 @@ onBeforeUnmount(() => {
           </button>
           <button
             type="button"
-            class="rounded-md border border-amber-300 bg-amber-50 px-2.5 py-1.5 text-xs text-amber-800 hover:bg-amber-100"
+            class="rounded-md border border-amber-300 bg-amber-50 px-2.5 py-1.5 text-xs text-amber-800 hover:bg-amber-100 dark:border-amber-700 dark:bg-amber-950/60 dark:text-amber-200 dark:hover:bg-amber-900/60"
             @click="resolveConflict('overwrite')"
           >
             覆盖
