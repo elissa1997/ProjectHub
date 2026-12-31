@@ -22,6 +22,9 @@ pub struct RepoStatus {
     pub branch_or_url: String,
     pub changes: Vec<VcsFileChange>,
     pub clean: bool,
+    pub has_remote: bool,
+    pub remote_name: Option<String>,
+    pub remote_url: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -353,6 +356,9 @@ pub fn parse_git_status(output: &str) -> RepoStatus {
         },
         changes,
         clean,
+        has_remote: false,
+        remote_name: None,
+        remote_url: None,
     }
 }
 
@@ -454,6 +460,9 @@ pub fn get_repo_status(repo_id: String, db: State<'_, DbState>) -> AppResult<Rep
             branch_or_url: String::new(),
             changes: Vec::new(),
             clean: true,
+            has_remote: false,
+            remote_name: None,
+            remote_url: None,
         });
     }
 
@@ -468,7 +477,12 @@ pub fn get_repo_status(repo_id: String, db: State<'_, DbState>) -> AppResult<Rep
             let err = String::from_utf8_lossy(&output.stderr);
             return Err(AppError::InvalidArgument(format!("git status 失败: {err}")));
         }
-        Ok(parse_git_status(&String::from_utf8_lossy(&output.stdout)))
+        let mut status = parse_git_status(&String::from_utf8_lossy(&output.stdout));
+        let (remote_name, remote_url) = detect_git_remote(&abs_path);
+        status.has_remote = remote_url.is_some();
+        status.remote_name = remote_name;
+        status.remote_url = remote_url;
+        Ok(status)
     } else {
         // SVN info for URL
         let info_out = hidden_command("svn")
@@ -506,8 +520,16 @@ pub fn get_repo_status(repo_id: String, db: State<'_, DbState>) -> AppResult<Rep
         }
         let changes = parse_svn_status_xml(&String::from_utf8_lossy(&status_out.stdout))?;
         let clean = changes.is_empty();
+        let has_remote = !branch_or_url.is_empty() && branch_or_url != "SVN";
         Ok(RepoStatus {
             vcs_type: "svn".into(),
+            remote_name: if has_remote { Some("svn".into()) } else { None },
+            remote_url: if has_remote {
+                Some(branch_or_url.clone())
+            } else {
+                None
+            },
+            has_remote,
             branch_or_url,
             changes,
             clean,
@@ -898,6 +920,172 @@ pub fn vcs_import_svn(
             "已关联 SVN 仓库为本地工作副本{ignore_note}"
         ))
     }
+}
+
+fn detect_git_remote(abs_path: &Path) -> (Option<String>, Option<String>) {
+    // Prefer `origin`; fall back to the first configured remote.
+    let remotes_out = match hidden_command("git")
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .arg("remote")
+        .current_dir(abs_path)
+        .output()
+    {
+        Ok(o) if o.status.success() => o,
+        _ => return (None, None),
+    };
+    let remotes: Vec<String> = String::from_utf8_lossy(&remotes_out.stdout)
+        .lines()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .collect();
+    let target = if remotes.iter().any(|r| r == "origin") {
+        Some("origin".to_string())
+    } else {
+        remotes.into_iter().next()
+    };
+    let Some(name) = target else {
+        return (None, None);
+    };
+    let url = hidden_command("git")
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .args(["remote", "get-url", &name])
+        .current_dir(abs_path)
+        .output()
+        .ok()
+        .filter(|o| o.status.success())
+        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+        .filter(|u| !u.is_empty());
+    (Some(name), url)
+}
+
+fn validate_git_remote_url(url: &str) -> AppResult<String> {
+    let trimmed = url.trim();
+    let lower = trimmed.to_lowercase();
+    let ok = ["https://", "http://", "git@", "ssh://", "file://"]
+        .iter()
+        .any(|p| lower.starts_with(p));
+    if !ok {
+        return Err(AppError::InvalidArgument(
+            "请输入有效的 Git 远端地址（支持 https://、http://、git@、ssh://、file://）".into(),
+        ));
+    }
+    Ok(trimmed.to_string())
+}
+
+#[tauri::command]
+pub fn vcs_set_remote(
+    repo_id: String,
+    name: Option<String>,
+    url: String,
+    db: State<'_, DbState>,
+) -> AppResult<String> {
+    let (repo, abs_path) = resolve_repo_abs(&db, &repo_id)?;
+    if repo.vcs_type != "git" {
+        return Err(AppError::InvalidArgument("仅 Git 仓库支持配置远端地址".into()));
+    }
+    let remote_name = name
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("origin");
+    if !remote_name
+        .chars()
+        .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.'))
+    {
+        return Err(AppError::InvalidArgument("远端名称仅支持字母、数字、下划线和连字符".into()));
+    }
+
+    let trimmed_url = url.trim();
+    if trimmed_url.is_empty() {
+        let out = hidden_command("git")
+            .env("GIT_TERMINAL_PROMPT", "0")
+            .args(["remote", "remove", remote_name])
+            .current_dir(&abs_path)
+            .output()
+            .map_err(|_| AppError::InvalidArgument("未检测到 git 命令行工具".into()))?;
+        if !out.status.success() {
+            let msg = format_command_output(&out.stdout, &out.stderr, "移除失败");
+            return Err(AppError::InvalidArgument(format!("移除远端失败：{msg}")));
+        }
+        return Ok(format!("已移除远端 {remote_name}"));
+    }
+
+    let valid_url = validate_git_remote_url(trimmed_url)?;
+    let exists = hidden_command("git")
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .args(["remote", "get-url", remote_name])
+        .current_dir(&abs_path)
+        .output()
+        .map(|o| o.status.success())
+        .unwrap_or(false);
+
+    let subcmd = if exists { "set-url" } else { "add" };
+    let out = hidden_command("git")
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .args(["remote", subcmd, remote_name, &valid_url])
+        .current_dir(&abs_path)
+        .output()
+        .map_err(|_| AppError::InvalidArgument("未检测到 git 命令行工具".into()))?;
+    if !out.status.success() {
+        let msg = format_command_output(&out.stdout, &out.stderr, "配置失败");
+        return Err(AppError::InvalidArgument(format!("配置远端失败：{msg}")));
+    }
+    Ok(format!("已绑定远端 {remote_name}"))
+}
+
+#[tauri::command]
+pub fn vcs_push_repo(repo_id: String, db: State<'_, DbState>) -> AppResult<String> {
+    let (repo, abs_path) = resolve_repo_abs(&db, &repo_id)?;
+    if repo.vcs_type != "git" {
+        return Err(AppError::InvalidArgument("仅 Git 仓库支持推送操作".into()));
+    }
+    let (remote_name, remote_url) = detect_git_remote(&abs_path);
+    let Some(remote) = remote_name.filter(|_| remote_url.is_some()) else {
+        return Err(AppError::InvalidArgument("尚未配置远端仓库，请先点击「配置远端」".into()));
+    };
+
+    let has_upstream = hidden_command("git")
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .args(["rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{u}"])
+        .current_dir(&abs_path)
+        .output()
+        .map(|o| o.status.success())
+        .unwrap_or(false);
+
+    let out = if has_upstream {
+        hidden_command("git")
+            .env("GIT_TERMINAL_PROMPT", "0")
+            .args(["-c", "core.quotepath=false", "push"])
+            .current_dir(&abs_path)
+            .output()
+    } else {
+        let branch = hidden_command("git")
+            .env("GIT_TERMINAL_PROMPT", "0")
+            .args(["branch", "--show-current"])
+            .current_dir(&abs_path)
+            .output()
+            .ok()
+            .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+            .filter(|b| !b.is_empty())
+            .unwrap_or_else(|| "HEAD".into());
+        hidden_command("git")
+            .env("GIT_TERMINAL_PROMPT", "0")
+            .args(["-c", "core.quotepath=false", "push", "-u", &remote, &branch])
+            .current_dir(&abs_path)
+            .output()
+    }
+    .map_err(|_| AppError::InvalidArgument("未检测到 git 命令行工具".into()))?;
+
+    if !out.status.success() {
+        let msg = format_command_output(&out.stdout, &out.stderr, "推送失败");
+        return Err(AppError::InvalidArgument(format!("git push 失败：{msg}")));
+    }
+    Ok(format_command_output(
+        &out.stdout,
+        &out.stderr,
+        "已推送到远端",
+    ))
 }
 
 #[tauri::command]

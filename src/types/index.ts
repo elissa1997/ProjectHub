@@ -101,6 +101,9 @@ export interface RepoStatus {
   branch_or_url: string
   changes: VcsFileChange[]
   clean: boolean
+  has_remote: boolean
+  remote_name: string | null
+  remote_url: string | null
 }
 
 export interface VcsCommit {

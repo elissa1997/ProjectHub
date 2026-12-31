@@ -1,16 +1,21 @@
 <script setup lang="ts">
 import {
   ArrowDownToLine,
+  ArrowUpFromLine,
   ChevronDown,
   ChevronRight,
+  Cloud,
+  CloudOff,
   ExternalLink,
   FolderGit2,
   FolderOpen,
   GitBranch,
   GitCommitHorizontal,
   History,
+  Link2,
   RefreshCw,
   ScanSearch,
+  Shield,
   UploadCloud,
   X,
 } from 'lucide-vue-next'
@@ -30,6 +35,7 @@ const logMap = reactive<Record<string, VcsCommit[]>>({})
 const errorMap = reactive<Record<string, string | null>>({})
 const expandedIds = reactive<Record<string, boolean>>({})
 const updatingMap = reactive<Record<string, boolean>>({})
+const pushingMap = reactive<Record<string, boolean>>({})
 
 const commitModal = ref<{
   repo: CodeRepo
@@ -43,6 +49,15 @@ const initModal = ref<{
   tab: 'git' | 'svn'
 } | null>(null)
 
+const remoteModal = ref<{
+  repo: CodeRepo
+  name: string
+  url: string
+  hasExisting: boolean
+  submitting: boolean
+  error: string
+} | null>(null)
+
 function openInitModal(repo: CodeRepo, tab: 'git' | 'svn' = 'git') {
   initModal.value = { repo, tab }
 }
@@ -51,6 +66,43 @@ async function onInitDone(message: string) {
   initModal.value = null
   store.showToast(message, 'success')
   await scanAndLoad()
+}
+
+function openRemoteModal(repo: CodeRepo) {
+  const st = statusMap[repo.id]
+  remoteModal.value = {
+    repo,
+    name: st?.remote_name || 'origin',
+    url: st?.remote_url || '',
+    hasExisting: !!st?.has_remote,
+    submitting: false,
+    error: '',
+  }
+}
+
+async function submitRemote(remove = false) {
+  const modal = remoteModal.value
+  if (!modal) return
+  if (!remove && !modal.url.trim()) {
+    modal.error = '请输入远端仓库地址'
+    return
+  }
+  modal.submitting = true
+  modal.error = ''
+  try {
+    const msg = await api.vcsSetRemote(
+      modal.repo.id,
+      modal.name.trim() || 'origin',
+      remove ? '' : modal.url.trim(),
+    )
+    store.showToast(`${modal.repo.name}：${msg}`, 'success')
+    remoteModal.value = null
+    await refreshRepo(modal.repo)
+  } catch (err) {
+    modal.error = String(err)
+  } finally {
+    if (remoteModal.value) remoteModal.value.submitting = false
+  }
 }
 
 async function handleVcsUpdate(repo: CodeRepo) {
@@ -64,6 +116,25 @@ async function handleVcsUpdate(repo: CodeRepo) {
     store.showToast(String(err), 'error')
   } finally {
     updatingMap[repo.id] = false
+  }
+}
+
+async function handleVcsPush(repo: CodeRepo) {
+  const st = statusMap[repo.id]
+  if (repo.vcs_type === 'git' && !st?.has_remote) {
+    openRemoteModal(repo)
+    return
+  }
+  pushingMap[repo.id] = true
+  try {
+    const out = await api.vcsPushRepo(repo.id)
+    const firstLine = out.split(/\r?\n/)[0]?.trim() || '推送成功'
+    store.showToast(`${repo.name}：${firstLine}`, 'success')
+    await refreshRepo(repo)
+  } catch (err) {
+    store.showToast(String(err), 'error')
+  } finally {
+    pushingMap[repo.id] = false
   }
 }
 
@@ -217,7 +288,7 @@ onMounted(() => {
     <!-- Top bar -->
     <div class="mb-4 flex flex-wrap items-center justify-between gap-2">
       <div class="flex items-center gap-2">
-        <GitBranch class="h-4 w-4 text-slate-500" />
+        <GitBranch class="h-4 w-4 text-slate-500 dark:text-slate-400" />
         <h2 class="text-sm font-semibold text-slate-800 dark:text-slate-100">
           代码目录与仓库（{{ repos.length }}）
         </h2>
@@ -226,7 +297,7 @@ onMounted(() => {
         <button
           v-if="store.toolbarTools.length === 0"
           type="button"
-          class="rounded-md border border-dashed border-slate-300 px-2.5 py-1.5 text-[11px] text-slate-500 hover:bg-white dark:border-slate-700"
+          class="rounded-md border border-dashed border-slate-300 px-2.5 py-1.5 text-[11px] text-slate-500 hover:bg-slate-100 dark:border-slate-700 dark:text-slate-400 dark:hover:bg-slate-800"
           @click="store.openSettings()"
         >
           + 前往全局设置配置编辑器
@@ -234,7 +305,7 @@ onMounted(() => {
         <button
           type="button"
           :disabled="scanning"
-          class="inline-flex items-center gap-1.5 rounded-md border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200"
+          class="inline-flex items-center gap-1.5 rounded-md border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700"
           @click="scanAndLoad"
         >
           <ScanSearch class="h-3.5 w-3.5" />
@@ -242,7 +313,7 @@ onMounted(() => {
         </button>
         <button
           type="button"
-          class="inline-flex items-center gap-1.5 rounded-md border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200"
+          class="inline-flex items-center gap-1.5 rounded-md border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700"
           @click="refreshAllStatuses"
         >
           <RefreshCw class="h-3.5 w-3.5" />
@@ -261,7 +332,7 @@ onMounted(() => {
         暂未检测到代码目录或仓库
       </p>
       <p class="mt-1 max-w-md text-xs text-slate-400">
-        将代码文件夹或 Git / SVN 仓库放到本项目的 `01_code` 目录下，然后点击「重新扫描仓库」。
+        将代码文件夹或 Git / SVN 仓库放到本项目的 01_code 目录下，然后点击「重新扫描仓库」。
       </p>
     </div>
 
@@ -272,11 +343,11 @@ onMounted(() => {
         :key="repo.id"
         class="overflow-hidden rounded-xl border border-slate-200 bg-white dark:border-slate-800 dark:bg-slate-900"
       >
-        <!-- Card header -->
+        <!-- Row 1: Repo identity + Editor open actions -->
         <div class="flex flex-wrap items-center justify-between gap-3 px-4 py-3">
           <button
             type="button"
-            class="flex min-w-0 items-center gap-2 text-left"
+            class="flex min-w-0 flex-wrap items-center gap-2 text-left"
             @click="expandedIds[repo.id] = !expandedIds[repo.id]"
           >
             <ChevronDown
@@ -305,83 +376,50 @@ onMounted(() => {
             >
               未托管
             </span>
-            <span
-              v-if="repo.vcs_type !== 'none' && statusMap[repo.id]"
-              class="truncate rounded bg-slate-100 px-1.5 py-0.5 text-[11px] text-slate-600 dark:bg-slate-800 dark:text-slate-300"
-            >
-              {{ statusMap[repo.id]!.branch_or_url }}
-            </span>
-            <span
-              v-if="repo.vcs_type !== 'none' && statusMap[repo.id]"
-              :class="[
-                'rounded-full px-2 py-0.5 text-[11px] font-medium',
-                statusMap[repo.id]!.clean
-                  ? 'bg-emerald-50 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300'
-                  : 'bg-amber-50 text-amber-700 dark:bg-amber-950/60 dark:text-amber-300',
-              ]"
-            >
-              {{
-                statusMap[repo.id]!.clean
-                  ? '工作区干净'
-                  : `${statusMap[repo.id]!.changes.length} 项变动`
-              }}
-            </span>
+            <template v-else-if="statusMap[repo.id]">
+              <span
+                class="max-w-[200px] truncate rounded bg-slate-100 px-1.5 py-0.5 text-[11px] text-slate-600 dark:bg-slate-800 dark:text-slate-300"
+                :title="statusMap[repo.id]!.branch_or_url"
+              >
+                {{ statusMap[repo.id]!.branch_or_url }}
+              </span>
+              <span
+                :class="[
+                  'rounded-full px-2 py-0.5 text-[11px] font-medium',
+                  statusMap[repo.id]!.clean
+                    ? 'bg-emerald-50 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300'
+                    : 'bg-amber-50 text-amber-700 dark:bg-amber-950/60 dark:text-amber-300',
+                ]"
+              >
+                {{
+                  statusMap[repo.id]!.clean
+                    ? '工作区干净'
+                    : `${statusMap[repo.id]!.changes.length} 项变动`
+                }}
+              </span>
+              <span
+                v-if="repo.vcs_type === 'git'"
+                :class="[
+                  'inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-medium',
+                  statusMap[repo.id]!.has_remote
+                    ? 'bg-sky-50 text-sky-700 dark:bg-sky-950/60 dark:text-sky-300'
+                    : 'bg-amber-50 text-amber-700 dark:bg-amber-950/60 dark:text-amber-300',
+                ]"
+                :title="statusMap[repo.id]!.remote_url || '尚未配置 Git 远端仓库'"
+              >
+                <Cloud v-if="statusMap[repo.id]!.has_remote" class="h-3 w-3" />
+                <CloudOff v-else class="h-3 w-3" />
+                {{
+                  statusMap[repo.id]!.has_remote
+                    ? statusMap[repo.id]!.remote_name || '已连远端'
+                    : '未配置远端'
+                }}
+              </span>
+            </template>
           </button>
 
+          <!-- Editor / Open group -->
           <div class="flex flex-wrap items-center gap-1.5">
-            <template v-if="repo.vcs_type === 'none'">
-              <button
-                type="button"
-                class="inline-flex items-center gap-1 rounded-md border border-orange-200 bg-orange-50 px-2 py-1 text-xs font-medium text-orange-700 hover:bg-orange-100 dark:border-orange-800/70 dark:bg-orange-950/50 dark:text-orange-300"
-                @click="openInitModal(repo, 'git')"
-              >
-                <GitBranch class="h-3.5 w-3.5" />
-                初始化 Git
-              </button>
-              <button
-                type="button"
-                class="inline-flex items-center gap-1 rounded-md border border-sky-200 bg-sky-50 px-2 py-1 text-xs font-medium text-sky-700 hover:bg-sky-100 dark:border-sky-800/70 dark:bg-sky-950/50 dark:text-sky-300"
-                @click="openInitModal(repo, 'svn')"
-              >
-                <UploadCloud class="h-3.5 w-3.5" />
-                上传 SVN
-              </button>
-            </template>
-            <template v-else>
-              <button
-                type="button"
-                :disabled="updatingMap[repo.id]"
-                class="inline-flex items-center gap-1 rounded-md border border-slate-200 bg-white px-2 py-1 text-xs text-slate-700 hover:bg-slate-50 disabled:opacity-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200"
-                :title="repo.vcs_type === 'git' ? '执行 git pull' : '执行 svn update'"
-                @click="handleVcsUpdate(repo)"
-              >
-                <ArrowDownToLine class="h-3.5 w-3.5" />
-                {{
-                  updatingMap[repo.id]
-                    ? '更新中...'
-                    : repo.vcs_type === 'git'
-                      ? '拉取'
-                      : '更新'
-                }}
-              </button>
-              <button
-                type="button"
-                :disabled="statusMap[repo.id]?.clean"
-                class="inline-flex items-center gap-1 rounded-md border border-emerald-200 bg-emerald-50 px-2 py-1 text-xs font-medium text-emerald-700 hover:bg-emerald-100 disabled:opacity-45 dark:border-emerald-800/70 dark:bg-emerald-950/60 dark:text-emerald-300"
-                :title="
-                  repo.vcs_type === 'git'
-                    ? '暂存并提交全部改动 (git add -A && git commit)'
-                    : '提交已受控改动 (svn commit)'
-                "
-                @click="openCommitModal(repo)"
-              >
-                <GitCommitHorizontal class="h-3.5 w-3.5" />
-                提交
-              </button>
-            </template>
-
-            <div class="mx-0.5 h-4 w-px bg-slate-200 dark:bg-slate-700" />
-
             <button
               v-for="tool in sortedEditorButtons(repo)"
               :key="tool.id"
@@ -390,27 +428,27 @@ onMounted(() => {
                 'inline-flex items-center gap-1 rounded-md px-2.5 py-1 text-xs font-medium transition-colors',
                 tool.id === repo.preferred_tool_id
                   ? 'bg-blue-600 text-white hover:bg-blue-700'
-                  : 'border border-slate-200 bg-white text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200',
+                  : 'border border-slate-200 bg-white text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700',
               ]"
+              :title="
+                tool.run_as_admin
+                  ? `以管理员身份启动 ${tool.name}（ProjectHub 保持普通权限，不影响文件拖入）`
+                  : `使用 ${tool.name} 打开`
+              "
               @click="launchToolForRepo(tool.id, repo)"
             >
               <ExternalLink class="h-3 w-3" />
               {{ tool.name }}
-            </button>
-
-            <button
-              v-for="gtool in vcsGuiTools"
-              :key="gtool.id"
-              type="button"
-              class="inline-flex items-center gap-1 rounded-md border border-slate-200 bg-white px-2 py-1 text-xs text-slate-600 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300"
-              @click="launchToolForRepo(gtool.id, repo)"
-            >
-              {{ gtool.name }}
+              <Shield
+                v-if="tool.run_as_admin"
+                class="h-3 w-3 text-amber-500 dark:text-amber-400"
+              />
             </button>
 
             <button
               type="button"
-              class="inline-flex items-center gap-1 rounded-md border border-slate-200 bg-white px-2 py-1 text-xs text-slate-600 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300"
+              class="inline-flex items-center gap-1 rounded-md border border-slate-200 bg-white px-2 py-1 text-xs text-slate-600 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300 dark:hover:bg-slate-700"
+              title="在资源管理器中打开"
               @click="api.revealInExplorer(repoAbsPath(repo))"
             >
               <FolderOpen class="h-3.5 w-3.5" />
@@ -427,40 +465,146 @@ onMounted(() => {
           </div>
         </div>
 
-        <!-- Expanded body -->
+        <!-- Row 2: Dedicated VCS action bar -->
         <div
-          v-if="expandedIds[repo.id]"
-          class="border-t border-slate-100 bg-slate-50/50 p-4 dark:border-slate-800 dark:bg-slate-950/40"
+          class="flex flex-wrap items-center justify-between gap-2 border-t border-slate-100 bg-slate-50/60 px-4 py-2 dark:border-slate-800/80 dark:bg-slate-950/35"
         >
-          <div
-            v-if="repo.vcs_type === 'none'"
-            class="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-dashed border-slate-200 bg-white/80 px-4 py-3 text-xs dark:border-slate-800 dark:bg-slate-900/60"
-          >
-            <div class="flex min-w-0 items-center gap-2 text-slate-500 dark:text-slate-400">
-              <FolderGit2 class="h-4 w-4 shrink-0 text-slate-400" />
-              <span class="truncate">
-                该目录尚未启用 Git 或 SVN（已支持直接用上方配置的编辑器打开）
-              </span>
-            </div>
-            <div class="flex shrink-0 items-center gap-2">
+          <!-- Left: remote info or plain dir hint -->
+          <div class="flex min-w-0 items-center gap-2 text-[11px] text-slate-500 dark:text-slate-400">
+            <template v-if="repo.vcs_type === 'none'">
+              <FolderGit2 class="h-3.5 w-3.5 shrink-0 text-slate-400" />
+              <span class="truncate">尚未启用版本控制，可直接初始化 Git 或上传到 SVN</span>
+            </template>
+            <template v-else-if="repo.vcs_type === 'git'">
               <button
                 type="button"
-                class="rounded-md bg-orange-600 px-2.5 py-1 text-xs font-medium text-white hover:bg-orange-700"
+                class="inline-flex min-w-0 items-center gap-1.5 rounded px-1.5 py-0.5 transition-colors hover:bg-slate-200/70 dark:hover:bg-slate-800"
+                :title="
+                  statusMap[repo.id]?.remote_url
+                    ? `点击修改远端地址：${statusMap[repo.id]!.remote_url}`
+                    : '点击绑定 Git 远端仓库'
+                "
+                @click="openRemoteModal(repo)"
+              >
+                <Link2 class="h-3 w-3 shrink-0" />
+                <span
+                  v-if="statusMap[repo.id]?.remote_url"
+                  class="max-w-[340px] truncate font-mono text-slate-600 dark:text-slate-300"
+                >
+                  {{ statusMap[repo.id]!.remote_name || 'origin' }}: {{ statusMap[repo.id]!.remote_url }}
+                </span>
+                <span v-else class="text-amber-600 dark:text-amber-400">
+                  未配置远端仓库 · 点击绑定
+                </span>
+              </button>
+            </template>
+            <template v-else>
+              <Link2 class="h-3 w-3 shrink-0 text-sky-500" />
+              <span
+                class="max-w-[360px] truncate font-mono text-slate-600 dark:text-slate-300"
+                :title="statusMap[repo.id]?.branch_or_url"
+              >
+                {{ statusMap[repo.id]?.branch_or_url || 'SVN 工作副本' }}
+              </span>
+            </template>
+          </div>
+
+          <!-- Right: VCS buttons + VCS GUI tools -->
+          <div class="flex flex-wrap items-center gap-1.5">
+            <template v-if="repo.vcs_type === 'none'">
+              <button
+                type="button"
+                class="inline-flex items-center gap-1 rounded-md border border-orange-200 bg-orange-50 px-2.5 py-1 text-xs font-medium text-orange-700 hover:bg-orange-100 dark:border-orange-800/70 dark:bg-orange-950/50 dark:text-orange-300 dark:hover:bg-orange-900/60"
                 @click="openInitModal(repo, 'git')"
               >
+                <GitBranch class="h-3.5 w-3.5" />
                 初始化 Git
               </button>
               <button
                 type="button"
-                class="rounded-md bg-sky-600 px-2.5 py-1 text-xs font-medium text-white hover:bg-sky-700"
+                class="inline-flex items-center gap-1 rounded-md border border-sky-200 bg-sky-50 px-2.5 py-1 text-xs font-medium text-sky-700 hover:bg-sky-100 dark:border-sky-800/70 dark:bg-sky-950/50 dark:text-sky-300 dark:hover:bg-sky-900/60"
                 @click="openInitModal(repo, 'svn')"
               >
+                <UploadCloud class="h-3.5 w-3.5" />
                 上传 / 关联 SVN
               </button>
-            </div>
-          </div>
+            </template>
 
-          <p v-else-if="errorMap[repo.id]" class="text-xs text-rose-600">
+            <template v-else>
+              <button
+                type="button"
+                :disabled="updatingMap[repo.id]"
+                class="inline-flex items-center gap-1 rounded-md border border-slate-200 bg-white px-2 py-1 text-xs text-slate-700 hover:bg-slate-50 disabled:opacity-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700"
+                :title="repo.vcs_type === 'git' ? '执行 git pull' : '执行 svn update'"
+                @click="handleVcsUpdate(repo)"
+              >
+                <ArrowDownToLine class="h-3.5 w-3.5" />
+                {{
+                  updatingMap[repo.id]
+                    ? '更新中...'
+                    : repo.vcs_type === 'git'
+                      ? '拉取'
+                      : '更新'
+                }}
+              </button>
+              <button
+                v-if="repo.vcs_type === 'git'"
+                type="button"
+                :disabled="pushingMap[repo.id]"
+                class="inline-flex items-center gap-1 rounded-md border border-sky-200 bg-sky-50 px-2 py-1 text-xs font-medium text-sky-700 hover:bg-sky-100 disabled:opacity-50 dark:border-sky-800/70 dark:bg-sky-950/50 dark:text-sky-300 dark:hover:bg-sky-900/60"
+                :title="
+                  statusMap[repo.id]?.has_remote
+                    ? '执行 git push（首次自动建立上游跟踪）'
+                    : '尚未配置远端仓库，点击先绑定远端'
+                "
+                @click="handleVcsPush(repo)"
+              >
+                <ArrowUpFromLine class="h-3.5 w-3.5" />
+                {{ pushingMap[repo.id] ? '推送中...' : '推送' }}
+              </button>
+              <button
+                type="button"
+                :disabled="statusMap[repo.id]?.clean"
+                class="inline-flex items-center gap-1 rounded-md border border-emerald-200 bg-emerald-50 px-2 py-1 text-xs font-medium text-emerald-700 hover:bg-emerald-100 disabled:opacity-45 dark:border-emerald-800/70 dark:bg-emerald-950/60 dark:text-emerald-300 dark:hover:bg-emerald-900/60"
+                :title="
+                  repo.vcs_type === 'git'
+                    ? '暂存并提交全部改动 (git add -A && git commit)'
+                    : '提交已受控改动 (svn commit)'
+                "
+                @click="openCommitModal(repo)"
+              >
+                <GitCommitHorizontal class="h-3.5 w-3.5" />
+                提交
+              </button>
+            </template>
+
+            <div
+              v-if="vcsGuiTools.length > 0 && repo.vcs_type !== 'none'"
+              class="mx-0.5 h-3.5 w-px bg-slate-200 dark:bg-slate-700"
+            />
+            <button
+              v-for="gtool in repo.vcs_type !== 'none' ? vcsGuiTools : []"
+              :key="gtool.id"
+              type="button"
+              class="inline-flex items-center gap-1 rounded-md border border-slate-200 bg-white px-2 py-1 text-[11px] text-slate-600 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300 dark:hover:bg-slate-700"
+              :title="gtool.run_as_admin ? `以管理员身份启动 ${gtool.name}` : gtool.name"
+              @click="launchToolForRepo(gtool.id, repo)"
+            >
+              {{ gtool.name }}
+              <Shield
+                v-if="gtool.run_as_admin"
+                class="h-2.5 w-2.5 text-amber-500 dark:text-amber-400"
+              />
+            </button>
+          </div>
+        </div>
+
+        <!-- Expanded body (for Git / SVN status & log) -->
+        <div
+          v-if="expandedIds[repo.id] && repo.vcs_type !== 'none'"
+          class="border-t border-slate-100 bg-slate-50/40 p-4 dark:border-slate-800 dark:bg-slate-950/40"
+        >
+          <p v-if="errorMap[repo.id]" class="text-xs text-rose-600 dark:text-rose-400">
             {{ errorMap[repo.id] }}
           </p>
 
@@ -573,7 +717,7 @@ onMounted(() => {
           <button
             type="button"
             :disabled="commitModal.submitting"
-            class="rounded-md p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-600 disabled:opacity-40 dark:hover:bg-slate-800"
+            class="rounded-md p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-600 disabled:opacity-40 dark:hover:bg-slate-800 dark:hover:text-slate-200"
             @click="commitModal = null"
           >
             <X class="h-4 w-4" />
@@ -622,7 +766,7 @@ onMounted(() => {
             <button
               type="button"
               :disabled="commitModal.submitting"
-              class="rounded-md border border-slate-200 px-3 py-1.5 text-xs text-slate-600 hover:bg-slate-50 disabled:opacity-40 dark:border-slate-700 dark:text-slate-300"
+              class="rounded-md border border-slate-200 px-3 py-1.5 text-xs text-slate-600 hover:bg-slate-50 disabled:opacity-40 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800"
               @click="commitModal = null"
             >
               取消
@@ -633,6 +777,103 @@ onMounted(() => {
               class="rounded-md bg-emerald-600 px-3.5 py-1.5 text-xs font-medium text-white hover:bg-emerald-700 disabled:opacity-50"
             >
               {{ commitModal.submitting ? '提交中...' : '确认提交' }}
+            </button>
+          </div>
+        </div>
+      </form>
+    </div>
+
+    <!-- Git remote config modal -->
+    <div
+      v-if="remoteModal"
+      class="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/45 p-4 backdrop-blur-[1px]"
+      @click.self="!remoteModal.submitting && (remoteModal = null)"
+    >
+      <form
+        class="w-full max-w-md rounded-xl border border-slate-200 bg-white p-5 shadow-xl dark:border-slate-700 dark:bg-slate-900"
+        @submit.prevent="submitRemote(false)"
+      >
+        <div class="mb-3 flex items-start justify-between gap-3">
+          <div class="flex items-center gap-2">
+            <div
+              class="flex h-8 w-8 items-center justify-center rounded-lg bg-sky-50 text-sky-600 dark:bg-sky-950/70 dark:text-sky-300"
+            >
+              <Link2 class="h-4 w-4" />
+            </div>
+            <div>
+              <h3 class="text-sm font-semibold text-slate-900 dark:text-slate-100">
+                配置 Git 远端仓库 · {{ remoteModal.repo.name }}
+              </h3>
+              <p class="text-[11px] text-slate-400">
+                绑定后即可直接在卡片上查看远端状态、拉取与推送
+              </p>
+            </div>
+          </div>
+          <button
+            type="button"
+            :disabled="remoteModal.submitting"
+            class="rounded-md p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-600 disabled:opacity-40 dark:hover:bg-slate-800 dark:hover:text-slate-200"
+            @click="remoteModal = null"
+          >
+            <X class="h-4 w-4" />
+          </button>
+        </div>
+
+        <div class="space-y-3">
+          <div>
+            <label class="mb-1 block text-[11px] font-medium text-slate-600 dark:text-slate-300">
+              远端名称
+            </label>
+            <input
+              v-model="remoteModal.name"
+              type="text"
+              placeholder="origin"
+              class="w-full rounded-md border border-slate-200 bg-white px-3 py-1.5 font-mono text-xs text-slate-900 focus:border-sky-500 focus:outline-none dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
+            />
+          </div>
+          <div>
+            <label class="mb-1 block text-[11px] font-medium text-slate-600 dark:text-slate-300">
+              远端地址（SSH / HTTPS）
+            </label>
+            <input
+              v-model="remoteModal.url"
+              type="text"
+              autofocus
+              placeholder="如：git@github.com:elissa1997/asset-manage-web.git"
+              class="w-full rounded-md border border-slate-200 bg-white px-3 py-1.5 font-mono text-xs text-slate-900 focus:border-sky-500 focus:outline-none dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
+            />
+          </div>
+          <p v-if="remoteModal.error" class="text-[11px] text-rose-600 dark:text-rose-400">
+            {{ remoteModal.error }}
+          </p>
+        </div>
+
+        <div class="mt-4 flex items-center justify-between">
+          <button
+            v-if="remoteModal.hasExisting"
+            type="button"
+            :disabled="remoteModal.submitting"
+            class="rounded-md px-2 py-1.5 text-xs text-rose-600 hover:bg-rose-50 disabled:opacity-40 dark:text-rose-400 dark:hover:bg-rose-950/50"
+            @click="submitRemote(true)"
+          >
+            移除远端
+          </button>
+          <span v-else />
+          <div class="flex gap-2">
+            <button
+              type="button"
+              :disabled="remoteModal.submitting"
+              class="rounded-md border border-slate-200 px-3 py-1.5 text-xs text-slate-600 hover:bg-slate-50 disabled:opacity-40 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800"
+              @click="remoteModal = null"
+            >
+              取消
+            </button>
+            <button
+              type="submit"
+              :disabled="remoteModal.submitting"
+              class="rounded-md bg-sky-600 px-3.5 py-1.5 text-xs font-medium text-white hover:bg-sky-700 disabled:opacity-50"
+            >
+              {{ remoteModal.submitting ? '保存中...' : '保存绑定' }}
             </button>
           </div>
         </div>

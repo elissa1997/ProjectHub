@@ -66,6 +66,8 @@ pub fn run() {
             commands::vcs::vcs_init_git,
             commands::vcs::vcs_import_svn,
             commands::vcs::vcs_update_repo,
+            commands::vcs::vcs_push_repo,
+            commands::vcs::vcs_set_remote,
             commands::vcs::vcs_commit_repo,
             // Global search
             commands::files::global_search,

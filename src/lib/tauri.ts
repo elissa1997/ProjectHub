@@ -187,6 +187,10 @@ export const api = {
     }),
   vcsUpdateRepo: (repoId: string) =>
     invoke<string>('vcs_update_repo', { repoId }),
+  vcsPushRepo: (repoId: string) =>
+    invoke<string>('vcs_push_repo', { repoId }),
+  vcsSetRemote: (repoId: string, name: string | null, url: string) =>
+    invoke<string>('vcs_set_remote', { repoId, name, url }),
   vcsCommitRepo: (repoId: string, message: string) =>
     invoke<string>('vcs_commit_repo', { repoId, message }),
 
