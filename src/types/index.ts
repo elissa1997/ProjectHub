@@ -82,6 +82,8 @@ export interface CodeRepo {
   name: string
   rel_path: string
   vcs_type: 'git' | 'svn' | 'none'
+  has_git?: boolean
+  has_svn?: boolean
   preferred_tool_id: string | null
 }
 

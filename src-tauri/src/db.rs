@@ -87,6 +87,8 @@ pub fn run_migrations(conn: &Connection) -> AppResult<()> {
             name              TEXT NOT NULL,
             rel_path          TEXT NOT NULL,
             vcs_type          TEXT NOT NULL,
+            has_git           INTEGER NOT NULL DEFAULT 0,
+            has_svn           INTEGER NOT NULL DEFAULT 0,
             preferred_tool_id TEXT,
             FOREIGN KEY (project_id) REFERENCES projects(id) ON DELETE CASCADE,
             FOREIGN KEY (preferred_tool_id) REFERENCES external_tools(id) ON DELETE SET NULL
@@ -176,6 +178,42 @@ pub fn run_migrations(conn: &Connection) -> AppResult<()> {
     if !has_code_scan_mode {
         conn.execute(
             "ALTER TABLE projects ADD COLUMN code_scan_mode TEXT NOT NULL DEFAULT 'auto'",
+            [],
+        )?;
+    }
+
+    // Incremental migration for existing databases missing `code_repos.has_git` / `has_svn`.
+    let (has_git_col, has_svn_col): (bool, bool) = {
+        let mut stmt = conn.prepare("PRAGMA table_info(code_repos)")?;
+        let mut found_git = false;
+        let mut found_svn = false;
+        let cols = stmt.query_map([], |row| row.get::<_, String>(1))?;
+        for col in cols {
+            match col.as_deref() {
+                Ok("has_git") => found_git = true,
+                Ok("has_svn") => found_svn = true,
+                _ => {}
+            }
+        }
+        (found_git, found_svn)
+    };
+    if !has_git_col {
+        conn.execute(
+            "ALTER TABLE code_repos ADD COLUMN has_git INTEGER NOT NULL DEFAULT 0",
+            [],
+        )?;
+        conn.execute(
+            "UPDATE code_repos SET has_git = 1 WHERE vcs_type = 'git'",
+            [],
+        )?;
+    }
+    if !has_svn_col {
+        conn.execute(
+            "ALTER TABLE code_repos ADD COLUMN has_svn INTEGER NOT NULL DEFAULT 0",
+            [],
+        )?;
+        conn.execute(
+            "UPDATE code_repos SET has_svn = 1 WHERE vcs_type = 'svn'",
             [],
         )?;
     }

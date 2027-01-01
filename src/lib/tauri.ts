@@ -152,6 +152,8 @@ export const api = {
     invoke<VcsCommit[]>('get_repo_log', { repoId, limit: limit ?? 30 }),
   setRepoPreferredTool: (repoId: string, toolId: string | null) =>
     invoke<void>('set_repo_preferred_tool', { repoId, toolId }),
+  setRepoActiveVcs: (repoId: string, vcsType: 'git' | 'svn') =>
+    invoke<CodeRepo>('set_repo_active_vcs', { repoId, vcsType }),
   inspectPlainFolder: (repoId: string) =>
     invoke<PlainFolderCheck>('inspect_plain_folder', { repoId }),
   vcsInitGit: (

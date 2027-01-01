@@ -56,7 +56,7 @@ fn get_workspace_root(db: &DbState) -> AppResult<PathBuf> {
 fn resolve_repo_abs(db: &DbState, repo_id: &str) -> AppResult<(CodeRepo, PathBuf)> {
     let (repo, dir_name): (CodeRepo, String) = with_conn(db, |conn| {
         conn.query_row(
-            "SELECT r.id, r.project_id, r.name, r.rel_path, r.vcs_type, r.preferred_tool_id, p.dir_name
+            "SELECT r.id, r.project_id, r.name, r.rel_path, r.vcs_type, r.has_git, r.has_svn, r.preferred_tool_id, p.dir_name
              FROM code_repos r
              JOIN projects p ON p.id = r.project_id
              WHERE r.id = ?1",
@@ -69,9 +69,11 @@ fn resolve_repo_abs(db: &DbState, repo_id: &str) -> AppResult<(CodeRepo, PathBuf
                         name: row.get(2)?,
                         rel_path: row.get(3)?,
                         vcs_type: row.get(4)?,
-                        preferred_tool_id: row.get(5)?,
+                        has_git: row.get::<_, i64>(5)? != 0,
+                        has_svn: row.get::<_, i64>(6)? != 0,
+                        preferred_tool_id: row.get(7)?,
                     },
-                    row.get(6)?,
+                    row.get(8)?,
                 ))
             },
         )
@@ -192,20 +194,34 @@ fn has_nested_vcs_repo(dir: &Path, depth: usize) -> bool {
     false
 }
 
+fn detect_dir_vcs_flags(dir: &Path) -> (bool, bool) {
+    (dir.join(".git").exists(), dir.join(".svn").exists())
+}
+
+fn choose_active_vcs(has_git: bool, has_svn: bool, prev_vcs_type: Option<&str>) -> String {
+    match (has_git, has_svn) {
+        (true, true) => match prev_vcs_type {
+            Some("svn") => "svn".to_string(),
+            _ => "git".to_string(),
+        },
+        (true, false) => "git".to_string(),
+        (false, true) => "svn".to_string(),
+        (false, false) => "none".to_string(),
+    }
+}
+
 fn discover_repos(
     base: &Path,
     current: &Path,
     depth: usize,
-    out: &mut Vec<(String, String, String)>,
+    out: &mut Vec<(String, String, bool, bool)>,
 ) {
     if depth > 2 || !current.is_dir() {
         return;
     }
 
-    let is_git = current.join(".git").exists();
-    let is_svn = current.join(".svn").exists();
+    let (is_git, is_svn) = detect_dir_vcs_flags(current);
     if is_git || is_svn {
-        let vcs_type = if is_git { "git" } else { "svn" }.to_string();
         let rel = current
             .strip_prefix(base)
             .unwrap_or(current)
@@ -215,7 +231,7 @@ fn discover_repos(
             .file_name()
             .map(|s| s.to_string_lossy().to_string())
             .unwrap_or_else(|| "repo".into());
-        out.push((name, rel, vcs_type));
+        out.push((name, rel, is_git, is_svn));
         // Don't recurse inside a discovered git/svn repo root
         return;
     }
@@ -253,7 +269,7 @@ fn discover_repos(
                     .unwrap_or(&path)
                     .to_string_lossy()
                     .replace('\\', "/");
-                out.push((dname, rel, "none".to_string()));
+                out.push((dname, rel, false, false));
                 continue;
             }
             discover_repos(base, &path, depth + 1, out);
@@ -351,9 +367,9 @@ fn scan_code_dir(
     code_dir: &Path,
     code_folder: &str,
     mode: &str,
-) -> Vec<(String, String, String)> {
+) -> Vec<(String, String, bool, bool)> {
     let root_entry = || {
-        let vcs_type = code_dir_vcs_type(code_dir).to_string();
+        let (has_git, has_svn) = detect_dir_vcs_flags(code_dir);
         let rel = code_dir
             .strip_prefix(project_dir)
             .unwrap_or(code_dir)
@@ -363,7 +379,7 @@ fn scan_code_dir(
             .file_name()
             .map(|s| s.to_string_lossy().to_string())
             .unwrap_or_else(|| code_folder.to_string());
-        vec![(name, rel, vcs_type)]
+        vec![(name, rel, has_git, has_svn)]
     };
 
     match mode {
@@ -409,31 +425,48 @@ fn scan_repos_inner(project_id: &str, db: &DbState) -> AppResult<Vec<CodeRepo>> 
     let discovered = scan_code_dir(&project_dir, &code_dir, &code_folder, &scan_mode);
 
     with_conn(db, |conn| {
-        // Keep existing preferred_tool_id mappings by rel_path
-        let mut existing = std::collections::HashMap::<String, (String, Option<String>)>::new();
+        // Keep existing id, preferred_tool_id, and active vcs_type choice by rel_path
+        let mut existing =
+            std::collections::HashMap::<String, (String, Option<String>, String)>::new();
         let mut stmt = conn.prepare(
-            "SELECT id, rel_path, preferred_tool_id FROM code_repos WHERE project_id = ?1",
+            "SELECT id, rel_path, preferred_tool_id, vcs_type FROM code_repos WHERE project_id = ?1",
         )?;
         let rows = stmt.query_map([project_id], |r| {
-            Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, Option<String>>(2)?))
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, Option<String>>(2)?,
+                r.get::<_, String>(3)?,
+            ))
         })?;
         for r in rows {
-            let (id, rel, pref) = r?;
-            existing.insert(rel, (id, pref));
+            let (id, rel, pref, prev_vcs) = r?;
+            existing.insert(rel, (id, pref, prev_vcs));
         }
 
         conn.execute("DELETE FROM code_repos WHERE project_id = ?1", [project_id])?;
 
         let mut result = Vec::new();
-        for (name, rel_path, vcs_type) in discovered {
-            let (id, preferred_tool_id) = existing
+        for (name, rel_path, has_git, has_svn) in discovered {
+            let (id, preferred_tool_id, prev_vcs) = existing
                 .remove(&rel_path)
-                .unwrap_or_else(|| (Uuid::new_v4().to_string(), None));
+                .map(|(id, pref, prev)| (id, pref, Some(prev)))
+                .unwrap_or_else(|| (Uuid::new_v4().to_string(), None, None));
+            let vcs_type = choose_active_vcs(has_git, has_svn, prev_vcs.as_deref());
 
             conn.execute(
-                "INSERT INTO code_repos (id, project_id, name, rel_path, vcs_type, preferred_tool_id)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-                params![id, project_id, name, rel_path, vcs_type, preferred_tool_id],
+                "INSERT INTO code_repos (id, project_id, name, rel_path, vcs_type, has_git, has_svn, preferred_tool_id)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+                params![
+                    id,
+                    project_id,
+                    name,
+                    rel_path,
+                    vcs_type,
+                    if has_git { 1 } else { 0 },
+                    if has_svn { 1 } else { 0 },
+                    preferred_tool_id
+                ],
             )?;
             result.push(CodeRepo {
                 id,
@@ -441,6 +474,8 @@ fn scan_repos_inner(project_id: &str, db: &DbState) -> AppResult<Vec<CodeRepo>> 
                 name,
                 rel_path,
                 vcs_type,
+                has_git,
+                has_svn,
                 preferred_tool_id,
             });
         }
@@ -751,6 +786,46 @@ pub fn set_repo_preferred_tool(
     })
 }
 
+#[tauri::command]
+pub fn set_repo_active_vcs(
+    repo_id: String,
+    vcs_type: String,
+    db: State<'_, DbState>,
+) -> AppResult<CodeRepo> {
+    if !matches!(vcs_type.as_str(), "git" | "svn") {
+        return Err(AppError::InvalidArgument("仅支持切换为 git 或 svn".into()));
+    }
+    let (mut repo, abs_path) = resolve_repo_abs(&db, &repo_id)?;
+    if !abs_path.is_dir() {
+        return Err(AppError::InvalidArgument("仓库目录已不存在".into()));
+    }
+    let (has_git, has_svn) = detect_dir_vcs_flags(&abs_path);
+    if vcs_type == "git" && !has_git {
+        return Err(AppError::InvalidArgument("当前目录不存在 .git 仓库".into()));
+    }
+    if vcs_type == "svn" && !has_svn {
+        return Err(AppError::InvalidArgument("当前目录不存在 .svn 工作副本".into()));
+    }
+
+    with_conn(&db, |conn| {
+        conn.execute(
+            "UPDATE code_repos SET vcs_type = ?1, has_git = ?2, has_svn = ?3 WHERE id = ?4",
+            params![
+                vcs_type,
+                if has_git { 1 } else { 0 },
+                if has_svn { 1 } else { 0 },
+                repo.id
+            ],
+        )?;
+        Ok(())
+    })?;
+
+    repo.vcs_type = vcs_type;
+    repo.has_git = has_git;
+    repo.has_svn = has_svn;
+    Ok(repo)
+}
+
 fn format_command_output(stdout: &[u8], stderr: &[u8], fallback: &str) -> String {
     let out = String::from_utf8_lossy(stdout).trim().to_string();
     let err = String::from_utf8_lossy(stderr).trim().to_string();
@@ -849,7 +924,7 @@ pub fn vcs_init_git(
     if abs_path.join(".git").exists() {
         with_conn(&db, |conn| {
             conn.execute(
-                "UPDATE code_repos SET vcs_type = 'git' WHERE id = ?1",
+                "UPDATE code_repos SET vcs_type = 'git', has_git = 1 WHERE id = ?1",
                 [&repo.id],
             )?;
             Ok(())
@@ -875,7 +950,7 @@ pub fn vcs_init_git(
 
     with_conn(&db, |conn| {
         conn.execute(
-            "UPDATE code_repos SET vcs_type = 'git' WHERE id = ?1",
+            "UPDATE code_repos SET vcs_type = 'git', has_git = 1 WHERE id = ?1",
             [&repo.id],
         )?;
         Ok(())
@@ -953,7 +1028,7 @@ pub fn vcs_import_svn(
     if abs_path.join(".svn").exists() {
         with_conn(&db, |conn| {
             conn.execute(
-                "UPDATE code_repos SET vcs_type = 'svn' WHERE id = ?1",
+                "UPDATE code_repos SET vcs_type = 'svn', has_svn = 1 WHERE id = ?1",
                 [&repo.id],
             )?;
             Ok(())
@@ -1020,7 +1095,7 @@ pub fn vcs_import_svn(
 
     with_conn(&db, |conn| {
         conn.execute(
-            "UPDATE code_repos SET vcs_type = 'svn' WHERE id = ?1",
+            "UPDATE code_repos SET vcs_type = 'svn', has_svn = 1 WHERE id = ?1",
             [&repo.id],
         )?;
         Ok(())
@@ -1299,9 +1374,15 @@ pub fn vcs_commit_repo(
     }
 
     if repo.vcs_type == "git" {
-        let add_out = hidden_command("git")
-            .env("GIT_TERMINAL_PROMPT", "0")
-            .args(["add", "-A"])
+        let mut add_cmd = hidden_command("git");
+        add_cmd.env("GIT_TERMINAL_PROMPT", "0");
+        if abs_path.join(".svn").exists() {
+            // Avoid accidentally staging .svn metadata when dual VCS coexists
+            add_cmd.args(["add", "-A", "--", ".", ":(exclude).svn"]);
+        } else {
+            add_cmd.args(["add", "-A"]);
+        }
+        let add_out = add_cmd
             .current_dir(&abs_path)
             .output()
             .map_err(|_| AppError::InvalidArgument("未检测到 git 命令行工具".into()))?;
@@ -1392,10 +1473,41 @@ mod tests {
         assert_eq!(
             out,
             vec![
-                ("backend".into(), "01_code/backend".into(), "none".into()),
-                ("front".into(), "01_code/front".into(), "none".into()),
-                ("web".into(), "01_code/apps/web".into(), "git".into()),
+                ("backend".into(), "01_code/backend".into(), false, false),
+                ("front".into(), "01_code/front".into(), false, false),
+                ("web".into(), "01_code/apps/web".into(), true, false),
             ]
+        );
+
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn detects_dual_git_and_svn_and_preserves_choice() {
+        let tmp = std::env::temp_dir().join(format!("ph_dual_vcs_{}", uuid::Uuid::new_v4()));
+        let code_dir = tmp.join("01_code");
+        let dual = code_dir.join("hybrid-app");
+        std::fs::create_dir_all(dual.join(".git")).unwrap();
+        std::fs::create_dir_all(dual.join(".svn")).unwrap();
+
+        let mut out = Vec::new();
+        discover_repos(&tmp, &code_dir, 0, &mut out);
+        assert_eq!(
+            out,
+            vec![("hybrid-app".into(), "01_code/hybrid-app".into(), true, true)]
+        );
+        assert_eq!(choose_active_vcs(true, true, None), "git");
+        assert_eq!(choose_active_vcs(true, true, Some("svn")), "svn");
+        assert_eq!(choose_active_vcs(true, true, Some("git")), "git");
+        assert_eq!(choose_active_vcs(false, true, Some("git")), "svn");
+        assert_eq!(choose_active_vcs(true, false, Some("svn")), "git");
+        assert_eq!(choose_active_vcs(false, false, Some("svn")), "none");
+
+        // Root mode also exposes both flags
+        let root_found = scan_code_dir(&tmp, &dual, "hybrid-app", "root");
+        assert_eq!(
+            root_found,
+            vec![("hybrid-app".into(), "01_code/hybrid-app".into(), true, true)]
         );
 
         let _ = std::fs::remove_dir_all(&tmp);
@@ -1443,7 +1555,7 @@ mod tests {
         let (tmp, code) = mk_tmp();
         assert_eq!(
             scan_code_dir(&tmp, &code, "01_code", "auto"),
-            vec![("01_code".into(), "01_code".into(), "none".into())]
+            vec![("01_code".into(), "01_code".into(), false, false)]
         );
         assert!(scan_code_dir(&tmp, &code, "01_code", "multi").is_empty());
         let _ = std::fs::remove_dir_all(&tmp);
@@ -1453,7 +1565,7 @@ mod tests {
         std::fs::write(code.join("main.py"), "print(1)\n").unwrap();
         assert_eq!(
             scan_code_dir(&tmp, &code, "01_code", "auto"),
-            vec![("01_code".into(), "01_code".into(), "none".into())]
+            vec![("01_code".into(), "01_code".into(), false, false)]
         );
         let _ = std::fs::remove_dir_all(&tmp);
 
@@ -1463,11 +1575,11 @@ mod tests {
         std::fs::create_dir_all(code.join("src")).unwrap();
         assert_eq!(
             scan_code_dir(&tmp, &code, "01_code", "auto"),
-            vec![("01_code".into(), "01_code".into(), "none".into())]
+            vec![("01_code".into(), "01_code".into(), false, false)]
         );
         assert_eq!(
             scan_code_dir(&tmp, &code, "01_code", "multi"),
-            vec![("src".into(), "01_code/src".into(), "none".into())]
+            vec![("src".into(), "01_code/src".into(), false, false)]
         );
         let _ = std::fs::remove_dir_all(&tmp);
 
@@ -1478,13 +1590,13 @@ mod tests {
         assert_eq!(
             scan_code_dir(&tmp, &code, "01_code", "auto"),
             vec![
-                ("backend".into(), "01_code/backend".into(), "none".into()),
-                ("frontend".into(), "01_code/frontend".into(), "none".into()),
+                ("backend".into(), "01_code/backend".into(), false, false),
+                ("frontend".into(), "01_code/frontend".into(), false, false),
             ]
         );
         assert_eq!(
             scan_code_dir(&tmp, &code, "01_code", "root"),
-            vec![("01_code".into(), "01_code".into(), "none".into())]
+            vec![("01_code".into(), "01_code".into(), false, false)]
         );
         let _ = std::fs::remove_dir_all(&tmp);
 
@@ -1494,11 +1606,11 @@ mod tests {
         std::fs::create_dir_all(code.join("apps").join("web").join(".git")).unwrap();
         assert_eq!(
             scan_code_dir(&tmp, &code, "01_code", "auto"),
-            vec![("web".into(), "01_code/apps/web".into(), "git".into())]
+            vec![("web".into(), "01_code/apps/web".into(), true, false)]
         );
         assert_eq!(
             scan_code_dir(&tmp, &code, "01_code", "root"),
-            vec![("01_code".into(), "01_code".into(), "none".into())]
+            vec![("01_code".into(), "01_code".into(), false, false)]
         );
         let _ = std::fs::remove_dir_all(&tmp);
     }

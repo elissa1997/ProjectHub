@@ -52,6 +52,34 @@ const errorMap = reactive<Record<string, string | null>>({})
 const expandedIds = reactive<Record<string, boolean>>({})
 const updatingMap = reactive<Record<string, boolean>>({})
 const pushingMap = reactive<Record<string, boolean>>({})
+const switchingVcsMap = reactive<Record<string, boolean>>({})
+
+function isDualVcs(repo: CodeRepo): boolean {
+  return !!repo.has_git && !!repo.has_svn
+}
+
+async function switchActiveVcs(repo: CodeRepo, target: 'git' | 'svn') {
+  if (repo.vcs_type === target || switchingVcsMap[repo.id]) return
+  switchingVcsMap[repo.id] = true
+  try {
+    const updated = await api.setRepoActiveVcs(repo.id, target)
+    repo.vcs_type = updated.vcs_type
+    repo.has_git = updated.has_git
+    repo.has_svn = updated.has_svn
+    statusMap[repo.id] = null
+    logMap[repo.id] = []
+    errorMap[repo.id] = null
+    await refreshRepo(repo)
+    store.showToast(
+      `${repo.name}：已切换为 ${target.toUpperCase()} 管理`,
+      'success',
+    )
+  } catch (err) {
+    store.showToast(String(err), 'error')
+  } finally {
+    switchingVcsMap[repo.id] = false
+  }
+}
 
 const commitModal = ref<{
   repo: CodeRepo
@@ -430,7 +458,44 @@ onMounted(() => {
             >
               根目录
             </span>
+            <div
+              v-if="isDualVcs(repo)"
+              class="inline-flex items-center overflow-hidden rounded-full border border-slate-200 bg-slate-100 p-0.5 dark:border-slate-700 dark:bg-slate-800"
+              role="group"
+              aria-label="切换版本控制工具"
+              @click.stop
+            >
+              <button
+                type="button"
+                :disabled="switchingVcsMap[repo.id]"
+                :class="[
+                  'rounded-full px-2 py-0.5 text-[10px] font-semibold uppercase transition-colors disabled:opacity-50',
+                  repo.vcs_type === 'git'
+                    ? 'bg-orange-500 text-white shadow-xs dark:bg-orange-600'
+                    : 'text-slate-500 hover:text-slate-800 dark:text-slate-400 dark:hover:text-slate-200',
+                ]"
+                title="切换为 Git 视图与操作"
+                @click="switchActiveVcs(repo, 'git')"
+              >
+                GIT
+              </button>
+              <button
+                type="button"
+                :disabled="switchingVcsMap[repo.id]"
+                :class="[
+                  'rounded-full px-2 py-0.5 text-[10px] font-semibold uppercase transition-colors disabled:opacity-50',
+                  repo.vcs_type === 'svn'
+                    ? 'bg-sky-500 text-white shadow-xs dark:bg-sky-600'
+                    : 'text-slate-500 hover:text-slate-800 dark:text-slate-400 dark:hover:text-slate-200',
+                ]"
+                title="切换为 SVN 视图与操作"
+                @click="switchActiveVcs(repo, 'svn')"
+              >
+                SVN
+              </button>
+            </div>
             <span
+              v-else
               :class="[
                 'rounded-full px-2 py-0.5 text-[10px] font-semibold uppercase',
                 repo.vcs_type === 'git'
@@ -441,6 +506,13 @@ onMounted(() => {
               ]"
             >
               {{ repo.vcs_type === 'none' ? '普通目录' : repo.vcs_type }}
+            </span>
+            <span
+              v-if="isDualVcs(repo)"
+              class="rounded-full bg-amber-50 px-1.5 py-0.5 text-[10px] font-medium text-amber-700 dark:bg-amber-950/60 dark:text-amber-300"
+              title="检测到该目录同时包含 .git 和 .svn，可点击左侧开关切换当前管理的 VCS。请确保已在 .gitignore 中忽略 .svn/，并在 svn:ignore 中忽略 .git。"
+            >
+              双 VCS
             </span>
             <span
               v-if="repo.vcs_type === 'none'"
@@ -780,7 +852,9 @@ onMounted(() => {
               <p class="text-[11px] text-slate-400">
                 {{
                   commitModal.repo.vcs_type === 'git'
-                    ? '将自动暂存全部改动 (git add -A) 并创建本地提交'
+                    ? isDualVcs(commitModal.repo)
+                      ? '将自动暂存改动（已自动排除 .svn/）并创建本地提交'
+                      : '将自动暂存全部改动 (git add -A) 并创建本地提交'
                     : '将执行 svn commit（未受控 ? 文件需先手动 add）'
                 }}
               </p>
@@ -794,6 +868,15 @@ onMounted(() => {
           >
             <X class="h-4 w-4" />
           </button>
+        </div>
+
+        <div
+          v-if="isDualVcs(commitModal.repo)"
+          class="mb-3 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-[11px] text-amber-800 dark:border-amber-800/60 dark:bg-amber-950/40 dark:text-amber-300"
+        >
+          检测到该目录同时包含 <span class="font-mono">.git</span> 与
+          <span class="font-mono">.svn</span>，本次仅提交到
+          <span class="font-semibold uppercase">{{ commitModal.repo.vcs_type }}</span>。请确保两套工具已互加忽略规则。
         </div>
 
         <div

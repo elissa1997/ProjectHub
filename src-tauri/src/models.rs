@@ -80,7 +80,11 @@ pub struct CodeRepo {
     pub project_id: String,
     pub name: String,
     pub rel_path: String,
-    pub vcs_type: String, // "git" | "svn"
+    pub vcs_type: String, // "git" | "svn" | "none" (currently active VCS)
+    #[serde(default)]
+    pub has_git: bool,
+    #[serde(default)]
+    pub has_svn: bool,
     pub preferred_tool_id: Option<String>,
 }
 
